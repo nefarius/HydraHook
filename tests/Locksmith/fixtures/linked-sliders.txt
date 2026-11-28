@@ -1,0 +1,12 @@
+# Synthetic puzzle. Positions and move offsets use top-to-bottom plate order.
+min -2 -2 -2
+max  2  2  2
+initial 1 -1 0
+goal    0  0 0
+
+move top-left     -1 -1  0
+move top-right     1  1  0
+move middle-left   0 -1  1
+move middle-right  0  1 -1
+move bottom-left   0  0 -1
+move bottom-right  0  0  1

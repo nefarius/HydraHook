@@ -1,0 +1,149 @@
+#include "PuzzleSolver.h"
+
+#include <algorithm>
+#include <unordered_set>
+#include <utility>
+
+namespace locksmith
+{
+	namespace
+	{
+		bool InRange(int position, PositionRange range)
+		{
+			return position >= range.minimum && position <= range.maximum;
+		}
+
+		bool ValidState(const Topology& topology, const State& state)
+		{
+			if (state.empty() || state.size() != topology.ranges.size())
+				return false;
+
+			for (std::size_t plate = 0; plate < state.size(); ++plate)
+			{
+				if (!InRange(state[plate], topology.ranges[plate]))
+					return false;
+			}
+			return true;
+		}
+
+		bool ValidTopology(const Topology& topology)
+		{
+			return ValidState(topology, topology.goal) &&
+				std::ranges::all_of(topology.actions, [&](const Action& action)
+				{
+					return action.offsets.size() == topology.ranges.size() &&
+						std::ranges::any_of(action.offsets, [](Position offset) { return offset != 0; });
+				});
+		}
+
+		std::optional<State> ApplyOffsets(const Topology& topology, const State& state, const Action& action)
+		{
+			State result(state.size());
+			for (std::size_t plate = 0; plate < state.size(); ++plate)
+			{
+				const int position = state[plate] + action.offsets[plate];
+				if (!InRange(position, topology.ranges[plate]))
+					return std::nullopt;
+				result[plate] = static_cast<Position>(position);
+			}
+			return result;
+		}
+
+		struct StateHash
+		{
+			std::size_t operator()(const State& state) const noexcept
+			{
+				std::size_t hash = 2166136261u;
+				for (Position position : state)
+					hash = (hash ^ static_cast<std::uint8_t>(position)) * 16777619u;
+				return hash;
+			}
+		};
+
+		struct SearchNode
+		{
+			const State* state;
+			std::size_t parent;
+			ActionId action;
+		};
+	}
+
+	std::optional<State> ApplyMove(const Topology& topology, const State& state, ActionId action)
+	{
+		if (action >= topology.actions.size() || !ValidTopology(topology) || !ValidState(topology, state))
+			return std::nullopt;
+		return ApplyOffsets(topology, state, topology.actions[action]);
+	}
+
+	bool VerifySolution(const Topology& topology, const State& initial, std::span<const ActionId> moves)
+	{
+		if (!ValidTopology(topology) || !ValidState(topology, initial))
+			return false;
+
+		State state = initial;
+		for (const ActionId action : moves)
+		{
+			if (action >= topology.actions.size())
+				return false;
+			auto next = ApplyOffsets(topology, state, topology.actions[action]);
+			if (!next)
+				return false;
+			state = std::move(*next);
+		}
+		return state == topology.goal;
+	}
+
+	SolveResult Solve(const Topology& topology, const State& initial, const SearchLimits& limits)
+	{
+		using Clock = std::chrono::steady_clock;
+		const auto started = Clock::now();
+		if (limits.stop.stop_requested())
+			return {SolveStatus::Cancelled, {}};
+		if (!ValidTopology(topology) || !ValidState(topology, initial))
+			return {SolveStatus::InvalidPuzzle, {}};
+		if (limits.maxVisited == 0 || Clock::now() - started >= limits.timeBudget)
+			return {SolveStatus::BudgetExceeded, {}};
+		if (initial == topology.goal)
+			return {SolveStatus::Solved, {}, 1};
+
+		// References to set entries survive rehash. The frontier retains only those
+		// references and parent indices so each discovered state is stored once.
+		std::unordered_set<State, StateHash> visited;
+		auto root = visited.insert(initial).first;
+		std::vector<SearchNode> frontier{{&*root, 0, 0}};
+
+		for (std::size_t parent = 0; parent < frontier.size(); ++parent)
+		{
+			if (limits.stop.stop_requested())
+				return {SolveStatus::Cancelled, {}, visited.size()};
+			if (Clock::now() - started >= limits.timeBudget)
+				return {SolveStatus::BudgetExceeded, {}, visited.size()};
+
+			for (ActionId action = 0; action < topology.actions.size(); ++action)
+			{
+				if (limits.stop.stop_requested())
+					return {SolveStatus::Cancelled, {}, visited.size()};
+				if (Clock::now() - started >= limits.timeBudget)
+					return {SolveStatus::BudgetExceeded, {}, visited.size()};
+
+				auto next = ApplyOffsets(topology, *frontier[parent].state, topology.actions[action]);
+				if (!next || visited.contains(*next))
+					continue;
+				if (visited.size() == limits.maxVisited)
+					return {SolveStatus::BudgetExceeded, {}, visited.size()};
+
+				const auto entry = visited.insert(std::move(*next)).first;
+				frontier.push_back({&*entry, parent, action});
+				if (*entry == topology.goal)
+				{
+					std::vector<ActionId> moves;
+					for (std::size_t node = frontier.size() - 1; node != 0; node = frontier[node].parent)
+						moves.push_back(frontier[node].action);
+					std::ranges::reverse(moves);
+					return {SolveStatus::Solved, std::move(moves), visited.size()};
+				}
+			}
+		}
+		return {SolveStatus::Unsolvable, {}, visited.size()};
+	}
+}

@@ -1,0 +1,7 @@
+# HydraHook-Locksmith
+
+Locksmith is an in-development visual assistant for the Gothic 1 Remake lockpicking minigame. The offline milestone includes the C++23 solver and its [command-line lab](../HydraHook-LocksmithLab/). The planned x64 injectable sample depends on validated gameplay fixtures, D3D12 capture, and overlay integration.
+
+The solver accepts bounded plate positions, an explicit goal, and a signed offset for every plate in every action. It applies each action atomically and performs breadth-first search in the supplied action order. Results distinguish an unreachable goal, an exhausted budget, cancellation, and invalid input. Callers should replay a successful result with `VerifySolution` before publishing guidance. Current movement semantics are exercised by synthetic fixtures.
+
+See the [implementation progress](../../docs/locksmith/implementation-progress.md), [gameplay investigation](../../docs/locksmith/puzzle-mechanics.md), and [fixture collection workflow](../../docs/locksmith/fixture-collection.md).

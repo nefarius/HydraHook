@@ -27,6 +27,12 @@
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
     </Project>
+    <Project Path="samples/HydraHook-LocksmithLab/HydraHook-LocksmithLab.vcxproj" Id="8444f630-4d40-4e31-97ef-c88a43db8040">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path="Directory.Build.props" />
@@ -51,6 +57,12 @@
       <Build Solution="Release|*" Project="false" />
     </Project>
     <Project Path="tests/cpp/HydraHookWarpSmokeTests.vcxproj" Id="d306e5c4-8122-4c99-bf43-4e9cad703003">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
+    <Project Path="tests/Locksmith/HydraHook-LocksmithTests.vcxproj" Id="bdaf2ba9-2347-4a00-bb3b-1ab9f2ab89fb">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
       <Build Solution="Debug|*" Project="false" />

@@ -107,6 +107,8 @@ Signed x86 and x64 archives are published on [GitHub Releases](https://github.co
 
 For a ready-to-use FPS counter, build the [HydraHook-FPS sample](samples/HydraHook-FPS/).
 
+The core CI job also builds the [Locksmith offline lab](samples/HydraHook-LocksmithLab/), runs its solver tests, and checks a synthetic puzzle fixture.
+
 Inject the resulting host library (e.g. `HydraHook-ImGui.dll`) into the target process with [Injector](https://github.com/nefarius/Injector) or [HydraHookManager](https://github.com/nefarius/HydraHookManager). The following example loads the [imgui sample](samples/HydraHook-ImGui):
 
 ```PowerShell

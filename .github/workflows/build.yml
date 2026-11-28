@@ -102,7 +102,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests"
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests;tests\HydraHook-LocksmithTests;samples\HydraHook-LocksmithLab"
           if ($LASTEXITCODE -ne 0) { throw "Core Release_LIB build failed ($LASTEXITCODE)" }
 
       - name: Build standalone HydraHook.dll
@@ -117,9 +117,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = "bin\${{ matrix.artifact }}"
-          foreach ($exe in @('HydraHookTests.exe', 'HydraHookWarpSmokeTests.exe')) {
+          foreach ($exe in @('HydraHookTests.exe', 'HydraHookWarpSmokeTests.exe', 'HydraHook-LocksmithTests.exe')) {
             & (Join-Path $bin $exe)
             if ($LASTEXITCODE -ne 0) { throw "$exe failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Run Locksmith Lab fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = & "bin/${{ matrix.artifact }}/HydraHook-LocksmithLab.exe" --puzzle tests/Locksmith/fixtures/linked-sliders.txt
+          $output
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Verified solution (5 moves)') {
+            throw 'Locksmith Lab failed to verify the expected five-move solution'
           }
 
       - name: Verify HydraHook.dll exports
