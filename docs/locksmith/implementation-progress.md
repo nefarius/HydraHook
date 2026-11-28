@@ -28,4 +28,4 @@ The offline milestone uses an explicit action table and synthetic fixtures. It c
 - Built the standard-library solver tests and lab with GCC in C++23 mode and strict conversion warnings.
 - Verified atomic linked moves, explicit same- and opposite-direction offsets, range checks, deterministic shortest-path selection, replay, cycle deduplication, cancellation, and distinct budget and unreachable outcomes.
 - The synthetic lab fixture solved and replayed in five moves after discovering 56 states. Checked malformed input, duplicate action labels, an unreachable goal, and a solved CRLF input.
-- Added the lab and solver tests to the Debug_LIB and Release_LIB solution configurations for Win32 and x64, with Release_LIB runs in the core CI job. The solution parser recognizes both projects. MSVC and live rendering verification are pending.
+- Added the lab and solver tests to the Debug_LIB and Release_LIB solution configurations for Win32 and x64. The Release_LIB builds and fixture tests passed with MSVC on both architectures, and the existing samples built successfully. [Windows CI run](https://github.com/nefarius/HydraHook/actions/runs/46203745030)
