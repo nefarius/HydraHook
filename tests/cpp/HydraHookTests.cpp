@@ -108,6 +108,9 @@ namespace
         HYDRAHOOK_ENGINE_CONFIG config;
         std::memset(&config, 0xAB, sizeof(config));
         HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+        Check(config.Size == sizeof(config), "engine config initializer sets size", __FILE__, __LINE__);
+        Check(config.Shutdown.DisableThreadQuitMonitoring == FALSE,
+              "thread quit monitoring enabled by default", __FILE__, __LINE__);
         Check(config.Logging.IsEnabled == TRUE, "logging enabled by default", __FILE__, __LINE__);
         Check(config.Logging.FilePath != nullptr &&
               std::strcmp(config.Logging.FilePath, "%TEMP%\\HydraHook.log") == 0,
@@ -151,6 +154,12 @@ namespace
         Check(HydraHookEngineCreate(GetModuleHandleA(nullptr), nullptr, nullptr) ==
               HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE,
               "create rejects null config", __FILE__, __LINE__);
+        const SIZE_T configSize = config.Size;
+        config.Size = offsetof(HYDRAHOOK_ENGINE_CONFIG, Shutdown);
+        Check(HydraHookEngineCreate(GetModuleHandleA(nullptr), &config, nullptr) ==
+              HYDRAHOOK_ERROR_INVALID_ENGINE_CONFIG,
+              "create rejects a config missing required fields", __FILE__, __LINE__);
+        config.Size = configSize;
         Check(HydraHookEngineCreate(nullptr, &config, nullptr) == HYDRAHOOK_ERROR_GET_MODULE_HANDLE_FAILED,
               "create rejects null module", __FILE__, __LINE__);
         Check(HydraHookEngineCreate(reinterpret_cast<HMODULE>(static_cast<uintptr_t>(0x1)), &config, nullptr) ==
@@ -1608,15 +1617,24 @@ namespace
 
     void TestThreadQuitOptOut()
     {
-        HYDRAHOOK_ENGINE_CONFIG config;
+        struct FutureConfig
+        {
+            HYDRAHOOK_ENGINE_CONFIG Base;
+            ULONG_PTR Extra;
+        } future{};
+        auto& config = future.Base;
         HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+        config.Size = sizeof(future);
         config.Logging.IsEnabled = FALSE;
+        config.Shutdown.DisableThreadQuitMonitoring = TRUE;
         const HMODULE self = GetModuleHandleW(nullptr);
         PHYDRAHOOK_ENGINE engine = nullptr;
-        Check(HydraHookEngineCreateEx(self, &config, &engine, FALSE) == HYDRAHOOK_ERROR_NONE,
-              "engine starts with thread quit monitoring disabled", __FILE__, __LINE__);
+        Check(HydraHookEngineCreate(self, &config, &engine) == HYDRAHOOK_ERROR_NONE,
+              "engine accepts a newer config with thread quit monitoring disabled", __FILE__, __LINE__);
         if (!engine)
             return;
+        Check(engine->EngineConfig.Size == sizeof(HYDRAHOOK_ENGINE_CONFIG),
+              "engine keeps only the config bytes it understands", __FILE__, __LINE__);
 
         HydraHookIpcStatus status{};
         Check(WaitForEngineIpc(self, HydraHookIpcStateRunning, &status, 5000),

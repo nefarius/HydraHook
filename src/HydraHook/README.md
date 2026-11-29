@@ -94,7 +94,7 @@ flowchart TB
 
 - **`g_EngineHostInstances`**: Static map from `HMODULE` to `PHYDRAHOOK_ENGINE`. The map can hold more than one engine, but Detours hooks, `HookActivityTracker`, and the `HYDRAHOOK` spdlog logger are process-wide. One active hook worker per process is the supported case.
 - **Engine creation**: `GetModuleHandleEx` with `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT` (the host DLL refcount is not incremented), `new HYDRAHOOK_ENGINE`, spdlog setup (`Logging.IsEnabled == FALSE` uses a null sink and does not open a file), `CreateEvent` for cancellation, `CreateThread` for `HydraHookMainThread`.
-- **Startup hosts** can call `HydraHookEngineCreateEx` with `FALSE` to skip `PostQuitMessage` monitoring when a splash thread can quit independently. `HydraHookEngineCreate` enables monitoring by default.
+- **Engine configuration** starts with a byte count set by `HYDRAHOOK_ENGINE_CONFIG_INIT`. Creation rejects short configs, accepts larger configs, and copies the fields this engine understands. Earlier clients must rebuild for this layout. `Shutdown.DisableThreadQuitMonitoring` opts out of `PostQuitMessage` monitoring while keeping the exit and unload hooks active.
 - **Engine struct fields**: `CrashHandlerInstalled`, `ShutdownCleanupDone`, `FreeLibraryHookActive` track shutdown state. `HookActivityTracker` provides lock-free in-flight callback counting for safe DLL unload.
 - **Custom context**: `HydraHookEngineAllocCustomContext` allocates host-owned memory accessible from all event callbacks via `Extension->Context` or `HydraHookEngineGetCustomContext`.
 - **Per-API callback tables**: `EventsD3D9`, `EventsD3D10`, `EventsD3D11`, `EventsD3D12`, `EventsARC` hold function pointers for pre/post hooks.

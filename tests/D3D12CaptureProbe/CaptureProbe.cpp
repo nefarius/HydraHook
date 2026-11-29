@@ -316,7 +316,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreateEx(instance, &config, nullptr, FALSE);
+		config.Shutdown.DisableThreadQuitMonitoring = TRUE;
+		(void)HydraHookEngineCreate(instance, &config, nullptr);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{

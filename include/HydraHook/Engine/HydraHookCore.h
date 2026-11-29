@@ -74,6 +74,7 @@ extern "C" {
         HYDRAHOOK_ERROR_CREATE_LOGGER_FAILED = 0xE0000009,      /**< Failed to create fallback logger. */
         HYDRAHOOK_ERROR_NO_LOADER_LOCK = 0xE000000A,            /**< Initialization attempted outside of loader lock. */
         HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE = 0xE000000B,         /**< Worker did not finish unhooking, or hook callbacks are still running; engine state is kept, retry later. */
+        HYDRAHOOK_ERROR_INVALID_ENGINE_CONFIG = 0xE000000C,    /**< The engine config size is smaller than required. */
 
     } HYDRAHOOK_ERROR;
 
@@ -210,9 +211,12 @@ extern "C" {
 
     /**
      * @brief Engine configuration passed to HydraHookEngineCreate.
+     * Initialize with HYDRAHOOK_ENGINE_CONFIG_INIT. New fields are appended so
+     * a caller can pass a larger config to an engine that knows only this layout.
      */
     typedef struct _HYDRAHOOK_ENGINE_CONFIG
     {
+        SIZE_T Size;                                       /**< Size in bytes set by HYDRAHOOK_ENGINE_CONFIG_INIT. */
         PFN_HYDRAHOOK_GAME_HOOKED EvtHydraHookGameHooked;      /**< Invoked when render API is hooked. */
         PFN_HYDRAHOOK_GAME_UNHOOKED EvtHydraHookGamePreUnhook; /**< Invoked before unhooking. */
         PFN_HYDRAHOOK_GAME_UNHOOKED EvtHydraHookGamePostUnhook;/**< Invoked after unhooking. */
@@ -245,6 +249,11 @@ extern "C" {
             PFN_HYDRAHOOK_CRASH_HANDLER EvtCrashHandler; /**< Optional pre-dump callback; return FALSE to skip dump. */
         } CrashHandler;
 
+        struct
+        {
+            BOOL DisableThreadQuitMonitoring; /**< Let host threads quit independently of the engine. */
+        } Shutdown;
+
     } HYDRAHOOK_ENGINE_CONFIG, *PHYDRAHOOK_ENGINE_CONFIG;
 
     /**
@@ -256,6 +265,7 @@ extern "C" {
     )
     {
         ZeroMemory(EngineConfig, sizeof(HYDRAHOOK_ENGINE_CONFIG));
+        EngineConfig->Size = sizeof(*EngineConfig);
 
         EngineConfig->Logging.IsEnabled = TRUE;
         EngineConfig->Logging.FilePath = "%TEMP%\\HydraHook.log";
@@ -308,13 +318,15 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      *
      * Spawns a worker thread that detects and hooks the host process's render pipeline
      * (Direct3D 9/10/11/12) and optionally Core Audio. Also hooks ExitProcess,
-     * PostQuitMessage, and FreeLibrary for graceful shutdown; on FreeLibrary of the
+     * PostQuitMessage, and FreeLibrary for graceful shutdown. Set
+     * Shutdown.DisableThreadQuitMonitoring to let a host thread quit independently.
+     * On FreeLibrary of the
      * host module the hook finishes with FreeLibraryAndExitThread(hLibModule, TRUE)
      * so remote-thread ejectors observe a TRUE BOOL result. Call from DllMain() at
      * DLL_PROCESS_ATTACH.
      *
      * @param[in] HostInstance HMODULE of the injecting DLL (typically from DllMain).
-     * @param[in] EngineConfig Configuration and event callbacks.
+     * @param[in] EngineConfig Configuration and callbacks initialized with HYDRAHOOK_ENGINE_CONFIG_INIT.
      * @param[out] Engine Optional; receives the engine handle on success.
      * @retval HYDRAHOOK_ERROR_NONE Success.
      * @retval HYDRAHOOK_ERROR_ENGINE_ALREADY_ALLOCATED Engine already exists for this HMODULE.
@@ -323,30 +335,12 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      * @retval HYDRAHOOK_ERROR_CREATE_EVENT_FAILED CreateEvent failed.
      * @retval HYDRAHOOK_ERROR_CREATE_THREAD_FAILED CreateThread failed.
      * @retval HYDRAHOOK_ERROR_CREATE_LOGGER_FAILED Fallback logger creation failed.
+     * @retval HYDRAHOOK_ERROR_INVALID_ENGINE_CONFIG Configuration's Size is smaller than required.
      */
     HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(
         _In_ HMODULE HostInstance,
         _In_ PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
         _Out_opt_ PHYDRAHOOK_ENGINE* Engine
-    );
-
-    /**
-     * @brief Creates the engine with explicit PostQuitMessage monitoring.
-     *
-     * Use FALSE when a host thread can quit while the render process continues.
-     * ExitProcess and explicit unload still trigger shutdown.
-     *
-     * @param[in] HostInstance HMODULE of the injecting DLL.
-     * @param[in] EngineConfig Configuration and event callbacks.
-     * @param[out] Engine Optional engine handle on success.
-     * @param[in] MonitorThreadQuit TRUE enables the PostQuitMessage shutdown hook.
-     * @return The same status codes as HydraHookEngineCreate.
-     */
-    HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(
-        _In_ HMODULE HostInstance,
-        _In_ PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
-        _Out_opt_ PHYDRAHOOK_ENGINE* Engine,
-        _In_ BOOL MonitorThreadQuit
     );
 
     /**

@@ -207,7 +207,6 @@ jobs:
           }
           $required = @(
             'HydraHookEngineCreate',
-            'HydraHookEngineCreateEx',
             'HydraHookEngineDestroy',
             'HydraHookEngineUnhook',
             'HydraHookEngineRehook',

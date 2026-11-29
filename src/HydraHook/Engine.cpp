@@ -69,6 +69,7 @@ SOFTWARE.
 // STL
 // 
 #include <map>
+#include <cstddef>
 #include <mutex>
 #include <new>
 #include <string>
@@ -164,16 +165,17 @@ bool HydraHookPinWorkerModule()
 HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
                                                     PHYDRAHOOK_ENGINE* Engine)
 {
-	return HydraHookEngineCreateEx(HostInstance, EngineConfig, Engine, TRUE);
-}
-
-HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
-                                                     PHYDRAHOOK_ENGINE* Engine, BOOL MonitorThreadQuit)
-{
 	if (!EngineConfig)
 	{
 		return HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE;
 	}
+
+	// The first layout ends at DisableThreadQuitMonitoring. Do not include
+	// trailing alignment padding or fields added in future versions.
+	constexpr SIZE_T minimumConfigSize = offsetof(HYDRAHOOK_ENGINE_CONFIG, Shutdown) + sizeof(BOOL);
+	const SIZE_T configSize = EngineConfig->Size;
+	if (configSize < minimumConfigSize)
+		return HYDRAHOOK_ERROR_INVALID_ENGINE_CONFIG;
 
 	{
 		std::lock_guard<std::mutex> lock(g_EngineHostInstancesMutex);
@@ -201,8 +203,11 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYD
 	engine->HostInstance = HostInstance;
 	engine->DllModule = hMod;
 	HookActivityTracker::reset();
-	CopyMemory(&engine->EngineConfig, EngineConfig, sizeof(HYDRAHOOK_ENGINE_CONFIG));
-	engine->MonitorThreadQuit = MonitorThreadQuit != FALSE;
+	auto& config = engine->EngineConfig;
+	HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+	const SIZE_T copySize = configSize < sizeof(config) ? configSize : sizeof(config);
+	CopyMemory(&config, EngineConfig, copySize);
+	config.Size = copySize;
 
 	//
 	// Set up logging: disabled config uses a null sink. Otherwise try the process
@@ -211,7 +216,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYD
 	auto logger = spdlog::get("HYDRAHOOK");
 	if (!logger)
 	{
-		if (!EngineConfig->Logging.IsEnabled)
+		if (!config.Logging.IsEnabled)
 		{
 			try
 			{
@@ -230,7 +235,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYD
 		{
 			const std::string processDir = HydraHook::Core::Util::get_process_directory();
 			const std::string dllDir = HydraHook::Core::Util::get_module_directory(HostInstance);
-			const char* configuredPath = EngineConfig->Logging.FilePath;
+			const char* configuredPath = config.Logging.FilePath;
 			const std::string tempPath = configuredPath
 				? HydraHook::Core::Util::expand_environment_variables(configuredPath)
 				: std::string();
@@ -286,7 +291,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYD
 	logger->flush_on(spdlog::level::info);
 #endif
 
-	if (EngineConfig->Logging.IsEnabled)
+	if (config.Logging.IsEnabled)
 	{
 		spdlog::set_default_logger(logger);
 		RememberInstalledDefaultLogger(logger);
@@ -297,7 +302,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYD
 	//
 	// Install crash handler if enabled
 	//
-	if (EngineConfig->CrashHandler.IsEnabled)
+	if (config.CrashHandler.IsEnabled)
 	{
 		engine->CrashHandlerInstalled = HydraHookCrashHandlerInstall(engine) ? TRUE : FALSE;
 	}

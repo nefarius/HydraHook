@@ -428,7 +428,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	 */
 	try
 	{
-		if (engine->MonitorThreadQuit && !g_postQuitMessageHook.is_applied())
+		if (!engine->EngineConfig.Shutdown.DisableThreadQuitMonitoring && !g_postQuitMessageHook.is_applied())
 		g_postQuitMessageHook.apply((size_t)PostQuitMessage, [](int nExitCode)
 		{
 			PerformShutdownCleanup(engine, ShutdownOrigin::PostQuitMessageHook);
