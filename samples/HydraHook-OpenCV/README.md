@@ -1,6 +1,6 @@
 # HydraHook-OpenCV
 
-D3D12 overlay submissions use separate fenced frame slots. Readback worker contention can skip capture without dropping the HUD draw.
+D3D12 overlay submissions use separate fenced frame slots. Readback worker contention can skip capture without dropping the HUD draw. The `OpenCV D3D12 overlay draws` log line reports [submission and skip counts](../README.md#samples) every 256 recorded outcomes.
 
 Direct3D 11 and Direct3D 12 sample that reads the back buffer asynchronously and runs an OpenCV perception pipeline.
 

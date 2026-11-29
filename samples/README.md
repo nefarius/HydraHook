@@ -1,6 +1,17 @@
 # Samples
 
-The D3D12 OpenCV and Locksmith overlays log draw outcomes every 256 presentations. Each uses four fenced frame slots so a busy slot does not block or require reusing GPU-owned resources.
+The D3D12 OpenCV and Locksmith overlays log a `D3D12 overlay draws` summary every 256 recorded draw outcomes. Each uses four fenced frame slots so a busy slot does not block or require reusing GPU-owned resources.
+
+| Counter | Meaning |
+|---------|---------|
+| `submitted` | Overlay commands were submitted and the completion fence was signaled |
+| `gpu-busy` | The next frame slot was still in use by the GPU |
+| `worker-busy` | The render callback could not acquire the worker's shared state lock |
+| `inactive` | The overlay session was unavailable, uninitialized, or transitioning |
+| `queue` | The sample could not confirm the expected presentation queue |
+| `hidden` | The HUD was disabled or there was no current hint to draw |
+| `graphics-error` | A graphics operation failed before a successful submission |
+| `signal-failed` | The queue rejected the completion fence signal |
 
 This folder contains sample libraries that demonstrate how to render custom content using HydraHook, along with their development tools.
 
