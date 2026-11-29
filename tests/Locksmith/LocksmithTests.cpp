@@ -111,7 +111,21 @@ namespace
 		constexpr std::size_t pitch = CalibratedWidth * 3u + 16;
 		std::vector<std::uint8_t> pixels(pitch * CalibratedHeight, 150);
 		const RgbFrame frame{CalibratedWidth, CalibratedHeight, pitch, pixels};
-		Check(ReadLock(frame).status == Status::NoMatch, "blank frame never exposes a puzzle");
+		const auto ReadCompared = [&] {
+			constexpr auto region = RecognitionRegion;
+			constexpr std::size_t cropPitch = region.width * 3 + 16;
+			std::vector<std::uint8_t> crop(cropPitch * region.height);
+			for (int y = 0; y < region.height; ++y)
+				std::copy_n(pixels.data() + (region.y + y) * pitch + region.x * 3, region.width * 3,
+					crop.data() + y * cropPitch);
+			const auto full = ReadLock(frame);
+			const auto cropped = ReadLock({region.width, region.height, cropPitch, crop, region.x, region.y});
+			Check(full.status == cropped.status && full.confidence == cropped.confidence &&
+				full.positions == cropped.positions && full.selected == cropped.selected &&
+				full.pickCounter == cropped.pickCounter, "regional recognition matches the full image");
+			return full;
+		};
+		Check(ReadCompared().status == Status::NoMatch, "blank frame never exposes a puzzle");
 		Check(ReadLock({CalibratedWidth, CalibratedHeight, pitch, {}}).status == Status::UnsupportedFrame,
 			"a truncated RGB view is rejected");
 
@@ -144,13 +158,13 @@ namespace
 				paint(point, 3, {16, 16, 16});
 			if (plate == 4)
 			{
-				const auto partial = ReadLock(frame);
+				const auto partial = ReadCompared();
 				Check(partial.status == Status::Ambiguous && partial.positions.empty(),
 					"a partial arrangement does not publish positions");
 			}
 		}
 
-		const auto neutral = ReadLock(frame);
+		const auto neutral = ReadCompared();
 		Check(neutral.status == Status::Recognized && neutral.positions == State{1, 1, 3, 1, 0, -2},
 			"all six synthetic positions are recovered with padded rows");
 		Check(!neutral.selected, "equal plate colors leave selection unknown");
@@ -158,24 +172,24 @@ namespace
 		for (const auto point : {Point{129, 190}, Point{149, 203}, Point{170, 215},
 			Point{191, 228}, Point{213, 242}, Point{235, 255}})
 			paint(point, 1, {135, 150, 174});
-		const auto selected = ReadLock(frame);
+		const auto selected = ReadCompared();
 		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
 
 		std::ranges::fill(pixels, 150);
 		for (std::size_t plate = 1; plate < 5; ++plate)
 			for (const auto point : holes[plate])
 				paint(point, 3, {16, 16, 16});
-		Check(ReadLock(frame).status == Status::Ambiguous, "four rows without a selected plate may be a moving six-plate lock");
+		Check(ReadCompared().status == Status::Ambiguous, "four rows without a selected plate may be a moving six-plate lock");
 		Check(ReadFourPlateCandidate(frame) == State{1, 3, 1, 0}, "the lab can compare the ambiguous four-plate positions with its goal");
 		for (const auto point : {Point{120, 149}, Point{140, 160}, Point{160, 172}, Point{180, 184},
 			Point{201, 196}, Point{222, 209}})
 			paint(point, 1, {135, 150, 174});
-		const auto four = ReadLock(frame);
+		const auto four = ReadCompared();
 		Check(four.status == Status::Recognized && four.positions == State{1, 3, 1, 0} && four.selected == 3,
 			"the four central tracks form a lock with a selected plate and both outer tracks absent");
 		for (const auto point : holes.front())
 			paint(point, 3, {16, 16, 16});
-		Check(ReadLock(frame).status == Status::Ambiguous, "an outer track prevents a partial six-plate read as four");
+		Check(ReadCompared().status == Status::Ambiguous, "an outer track prevents a partial six-plate read as four");
 
 		std::ranges::fill(pixels, 150);
 		// Hole centers are relative to the common capture region.
@@ -192,7 +206,7 @@ namespace
 		for (const auto point : {Point{205, 75}, Point{224, 86}, Point{244, 97}, Point{264, 108},
 			Point{284, 119}, Point{305, 131}})
 			paint(point, 1, {135, 150, 174});
-		const auto five = ReadLock(frame);
+		const auto five = ReadCompared();
 		Check(five.status == Status::Recognized && five.positions == State{1, -2, -2, -3, 3} && five.selected == 0,
 			"the centered five-plate layout recovers positions and selection");
 
@@ -203,14 +217,25 @@ namespace
 		for (const auto point : {Point{185, 38}, Point{204, 47}, Point{223, 57}, Point{242, 67},
 			Point{262, 78}, Point{282, 88}})
 			paint(point, 4, {16, 16, 16});
-		Check(ReadLock(frame).status == Status::Ambiguous, "one outer plate suppresses a false five-plate reading");
+		Check(ReadCompared().status == Status::Ambiguous, "one outer plate suppresses a false five-plate reading");
 		for (const auto point : {Point{144, 220}, Point{165, 233}, Point{187, 247}, Point{209, 261},
 			Point{231, 275}, Point{254, 290}})
 			paint(point, 4, {16, 16, 16});
 		for (const auto point : {Point{133, 211}, Point{154, 224}, Point{175, 237}, Point{197, 251},
 			Point{219, 265}, Point{242, 280}})
 			paint(point, 1, {135, 150, 174});
-		const auto seven = ReadLock(frame);
+		// Include a visible badge so the comparison covers pick count recognition.
+		for (int y = 810; y <= 833; ++y)
+			for (int x = 1558; x <= 1581; ++x)
+			{
+				auto* pixel = pixels.data() + y * pitch + x * 3;
+				const bool digit = x >= 1563 && x <= 1566 && y >= 814 && y <= 829;
+				pixel[0] = digit ? 0 : 240;
+				pixel[1] = digit ? 0 : 180;
+				pixel[2] = digit ? 0 : 120;
+			}
+		const auto seven = ReadCompared();
+		Check(seven.pickCounter.has_value(), "the pick badge is recognized in the regional comparison");
 		Check(seven.status == Status::Recognized && seven.positions == State{3, 1, -2, -2, -3, 3, -3} && seven.selected == 6,
 			"the seven-plate layout recovers the outer plates and the highlighted bottom plate");
 	}

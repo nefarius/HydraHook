@@ -53,7 +53,9 @@ API-Hooking and rendering framework for DirectX-based games.
 - Visual Studio 2026 (18.x) with the **v145** toolset and C++23 (`/std:c++23`, MSVC 14.52 / VS 18.12 or newer; earlier 14.51 maps it to `/std:c++23preview`) ([Community Edition](https://visualstudio.microsoft.com/downloads/) is free)
 - [Windows SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads)
 
-### Build steps
+#For guidance on measuring hooks and reducing work in render callbacks, see [Present-path performance](docs/performance.md).
+
+## Build steps
 
 1. Clone the repository and initialize submodules: `git submodule update --init --recursive`
 2. From the repository root, run `prepare-deps.bat` (both x86 and x64), `prepare-deps.bat x64`, or `prepare-deps.bat Win32`. With no arguments the script locates Visual Studio via `vswhere` and sets up the compiler itself.

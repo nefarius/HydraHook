@@ -51,6 +51,25 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(
 );
 
 /**
+ * @brief Allocates readback buffers for a rectangle of the source buffer.
+ *
+ * SourceRect uses source pixel coordinates, with an exclusive right and bottom.
+ * It must be nonempty and fit inside SourceDesc. TrySubmit still receives the
+ * entire source buffer and the actual queue. TryReadLatest returns tightly packed
+ * rows for just the rectangle. The caller supplies the origin when interpreting pixels.
+ * @param Queue Direct queue to which this session is bound.
+ * @param SourceDesc Description of the full source buffer.
+ * @param SourceRect Nonempty source rectangle, copied during creation.
+ * @param Readback Receives the new session or NULL on failure.
+ */
+HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreateRegion(
+    _In_ ID3D12CommandQueue* Queue,
+    _In_ const D3D12_RESOURCE_DESC* SourceDesc,
+    _In_ const RECT* SourceRect,
+    _Outptr_result_maybenull_ PHYDRAHOOK_D3D12_READBACK* Readback
+);
+
+/**
  * @brief Submits a copy of the current back buffer without waiting for the GPU.
  *
  * Call before drawing overlays, with the buffer in PRESENT state. Supply the

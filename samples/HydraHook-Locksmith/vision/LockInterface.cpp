@@ -69,13 +69,18 @@ namespace locksmith::vision
 			BlueMinusRed
 		};
 
+		const std::uint8_t* PixelAt(const RgbFrame& frame, int x, int y)
+		{
+			return frame.pixels.data() + static_cast<std::size_t>(y - frame.originY) * frame.rowPitch +
+				static_cast<std::size_t>(x - frame.originX) * 3;
+		}
+
 		double Mean(const RgbFrame& frame, const Region& region, Channel channel)
 		{
 			double sum = 0;
 			for (int y = region.y; y < region.y + region.height; ++y)
 			{
-				auto pixel = frame.pixels.data() + static_cast<std::size_t>(y) * frame.rowPitch +
-					static_cast<std::size_t>(region.x) * 3;
+				auto pixel = PixelAt(frame, region.x, y);
 				for (int x = 0; x < region.width; ++x, pixel += 3)
 				{
 					if (channel == Channel::Luma)
@@ -236,15 +241,12 @@ namespace locksmith::vision
 		std::optional<PickCounter> ReadPickCounter(const RgbFrame& frame)
 		{
 			// The counter uses a fixed peach badge and dark digits below the pick icon.
-			const auto pixelAt = [&](int x, int y) {
-				return frame.pixels.data() + static_cast<std::size_t>(y) * frame.rowPitch + static_cast<std::size_t>(x) * 3;
-			};
 			int background = 0;
 			for (const int y : {810, 833})
 			{
 				for (const int x : {1558, 1581})
 				{
-					const auto* pixel = pixelAt(x, y);
+					const auto* pixel = PixelAt(frame, x, y);
 					if (pixel[0] < 120 || pixel[0] - pixel[1] < 10 || pixel[1] - pixel[2] < 4)
 						return {};
 					background += pixel[1];
@@ -256,7 +258,7 @@ namespace locksmith::vision
 			for (std::size_t y = 0; y < result.size(); ++y)
 			{
 				for (int x = 0; x < 22; ++x)
-					if (pixelAt(1559 + x, 812 + static_cast<int>(y))[1] < threshold)
+					if (PixelAt(frame, 1559 + x, 812 + static_cast<int>(y))[1] < threshold)
 						result[y] |= 1u << x;
 				ink += std::popcount(result[y]);
 			}
@@ -300,8 +302,12 @@ namespace locksmith::vision
 
 	static bool SupportsFrame(const RgbFrame& frame)
 	{
-		return frame.width == CalibratedWidth && frame.height == CalibratedHeight && frame.rowPitch >= CalibratedWidth * 3 &&
-			frame.rowPitch <= frame.pixels.size() / CalibratedHeight;
+		const bool full = frame.originX == 0 && frame.originY == 0 &&
+			frame.width == CalibratedWidth && frame.height == CalibratedHeight;
+		const bool cropped = frame.originX == RecognitionRegion.x && frame.originY == RecognitionRegion.y &&
+			frame.width == RecognitionRegion.width && frame.height == RecognitionRegion.height;
+		return (full || cropped) && frame.rowPitch >= frame.width * 3 &&
+			frame.rowPitch <= frame.pixels.size() / frame.height;
 	}
 
 	State ReadFourPlateCandidate(const RgbFrame& frame)

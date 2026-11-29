@@ -287,7 +287,9 @@ namespace
 							if (SUCCEEDED(status))
 							{
 								const auto sourceDesc = buffer->GetDesc();
-								status = HydraHookD3D12ReadbackCreate(s->queue.Get(), &sourceDesc, &s->capture);
+								constexpr auto region = locksmith::vision::RecognitionRegion;
+								constexpr RECT rect{region.x, region.y, region.x + region.width, region.y + region.height};
+								status = HydraHookD3D12ReadbackCreateRegion(s->queue.Get(), &sourceDesc, &rect, &s->capture);
 							}
 							if (FAILED(status) || !s->overlay.Initialize(*s->chain.Get(), *s->queue.Get()))
 							{
@@ -354,7 +356,9 @@ namespace
 						lastGeneration = generation;
 					}
 					const auto rgb = ToRgb8(frame);
-					const auto reading = locksmith::vision::ReadLock({frame.Width, frame.Height, frame.Width * 3, rgb});
+					constexpr auto region = locksmith::vision::RecognitionRegion;
+					const auto reading = locksmith::vision::ReadLock(
+						{frame.Width, frame.Height, frame.Width * 3, rgb, region.x, region.y});
 					std::optional<locksmith::PickBreak> broken;
 					bool replacingPick = false;
 					{
