@@ -1,3 +1,4 @@
+#include "../../samples/HydraHook-Locksmith/CaptureCadence.h"
 #include "../../samples/HydraHook-Locksmith/Guidance.h"
 #include "../../samples/HydraHook-Locksmith/solver/PuzzleSolver.h"
 #include "../../samples/HydraHook-Locksmith/vision/LockInterface.h"
@@ -20,6 +21,49 @@ namespace
 			std::cerr << description << '\n';
 			std::exit(1);
 		}
+	}
+
+	void TestCaptureCadence()
+	{
+		using namespace std::chrono_literals;
+		CaptureCadence cadence;
+		const CaptureCadence::Time start{};
+		Check(cadence.Due(start), "a new capture generation probes immediately");
+		cadence.Submitted(start);
+		cadence.Observe(start, false);
+		Check(!cadence.Due(start + 1999ms) && cadence.Due(start + 2s),
+			"no lock makes the sample submit every two seconds");
+
+		const auto found = start + 2s;
+		cadence.Submitted(found);
+		cadence.Observe(found, true);
+		Check(!cadence.Due(found + 199ms) && cadence.Due(found + 200ms),
+			"recognition brings the next capture forward to the existing tracking interval");
+		for (int frame = 1; frame <= 5; ++frame)
+		{
+			const auto captured = found + frame * 200ms;
+			Check(cadence.Due(captured), "brief recognition gaps retain the fast cadence");
+			cadence.Submitted(captured);
+			cadence.Observe(captured, false);
+		}
+		const auto missing = found + 1s;
+		Check(!cadence.Due(missing + 200ms) && cadence.Due(missing + 2s),
+			"a full second without a match returns to idle probing");
+
+		const auto replaced = missing + 2s;
+		cadence.Submitted(replaced);
+		cadence.Observe(replaced, true);
+		for (int frame = 1; frame <= 10; ++frame)
+		{
+			const auto captured = replaced + frame * 200ms;
+			Check(cadence.Due(captured), "active auto mode preserves immediate confirmation across replacement frames");
+			cadence.Submitted(captured);
+			cadence.Observe(captured, true);
+		}
+		cadence = {};
+		Check(cadence.Due(replaced + 2s + 1ms), "reset clears both the timer and lock tracking");
+		cadence.Submitted(replaced + 2s + 1ms);
+		Check(!cadence.Due(replaced + 2s + 201ms), "reset starts a new generation in idle mode");
 	}
 
 	void TestMoveEffects()
@@ -607,6 +651,7 @@ namespace
 
 int main()
 {
+	TestCaptureCadence();
 	TestMoveEffects();
 	TestPuzzleIntegers();
 	TestShortestSolutionAndReplay();

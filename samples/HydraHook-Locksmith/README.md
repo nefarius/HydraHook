@@ -1,6 +1,6 @@
 # HydraHook-Locksmith
 
-The overlay uses four fenced D3D12 frame slots. CPU readback polling runs outside the overlay session lock. Live capture reads a 500×610 rectangle around the lock and pick counter at the original cadence. The hint panel sizes its background to fit all three lines. The `Locksmith D3D12 overlay draws` log line reports [submission and skip counts](../README.md#samples) every 256 recorded outcomes.
+The overlay uses four fenced D3D12 frame slots. CPU readback polling runs outside the overlay session lock. Live capture reads a 500×610 rectangle around the lock and pick counter every two seconds while looking for a lock and every 200 ms after recognition. It returns to the idle cadence after a second without a match, with fast capture retained while auto mode is active. The hint panel sizes its background to fit all three lines. The `Locksmith D3D12 overlay draws` log line reports [submission and skip counts](../README.md#samples) every 256 recorded outcomes.
 
 Locksmith is a visual assistant for the Gothic 1 Remake lockpicking minigame. It includes an x64 D3D12 overlay and a [command-line lab](../HydraHook-LocksmithLab/) that share a C++23 solver and calibrated screenshot recognition. The [public D3D12 readback API](../../docs/locksmith/frame-capture.md) passed synthetic WARP tests and a live one-shot capture of a Gothic lock.
 
@@ -28,7 +28,7 @@ Run Gothic at 1920×1080 and open a lock with a calibrated layout of four throug
 
 For a previously measured chest, put its action table beside the DLL as `Locksmith-profile.txt` before injecting and open that chest at its starting state. The fixtures include tables for the measured difficulty-3 and difficulty-4 chests.
 
-The overlay waits for two matching position readings and highlights the next plate. It shows the W or S selection steps when needed, followed by the A or D move. It replans from stable changes and hides guidance during missing or ambiguous reads. Manual guidance is enabled by default. The overlay submits its draw after capture, on the same queue.
+The overlay waits for two matching position readings and highlights the next plate. A newly opened lock can take up to about 2.2 seconds to show its first hint while capture switches from the idle cadence. It shows the W or S selection steps when needed, followed by the A or D move. It replans from stable changes and hides guidance during missing or ambiguous reads. Manual guidance is enabled by default. The overlay submits its draw after capture, on the same queue.
 
 Press **Ctrl+Shift+F8** while a lock hint is visible to start auto mode. It sends a single key to the foreground Gothic window, then checks the captured plate selection or pin positions before sending another. It can learn effects from its own probes and checks known moves against the model. When the pick counter changes during a tap, auto mode waits for the replacement pick and replans from the new selection using the effects already learned. It stops on the third break in one run or if a replacement cannot be confirmed. Press the combo again or use a lock control to stop. Loss of focus or an unconfirmed move also stops the run. Each run allows up to 160 A/D taps. W/S navigation has a separate limit of one end-to-end traversal between taps.
 

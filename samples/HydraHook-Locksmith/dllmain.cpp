@@ -4,6 +4,7 @@
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
 #include "../common/RgbReadback.h"
+#include "CaptureCadence.h"
 #include "Overlay.h"
 
 #include <wrl/client.h>
@@ -40,7 +41,7 @@ namespace
 	{
 		PHYDRAHOOK_D3D12_READBACK capture = nullptr;
 		std::mutex capturePoll;
-		Clock::time_point nextCapture{};
+		locksmith::CaptureCadence captureCadence;
 		locksmith::Overlay overlay;
 		ComPtr<IDXGISwapChain3> chain;
 		ComPtr<ID3D12CommandQueue> queue;
@@ -302,7 +303,7 @@ namespace
 									static_cast<unsigned>(status));
 								continue;
 							}
-							s->nextCapture = {};
+							s->captureCadence = {};
 							s->initialized = true;
 							HydraHookEngineLogInfo("Locksmith D3D12 capture and overlay initialized");
 						}
@@ -414,6 +415,8 @@ namespace
 						}
 						if (!stop.stop_requested() && (s->automatic.Active() || s->autoRequest))
 							AdvanceAuto(*s, reading, view, frameTime);
+						s->captureCadence.Observe(frameTime,
+							reading.status == locksmith::vision::Status::Recognized || s->automatic.Active());
 						if (view && view->learned != s->effectCount)
 						{
 							s->effectCount = view->learned;
@@ -527,7 +530,7 @@ namespace
 			return overlayStats.Record(OverlayDrawResult::QueueUnavailable);
 		SampleKeys(s);
 		const auto now = Clock::now();
-		if (now >= s.nextCapture)
+		if (s.captureCadence.Due(now))
 		{
 			ComPtr<ID3D12Resource> buffer;
 			auto hr = s.chain->GetBuffer(s.chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
@@ -541,7 +544,7 @@ namespace
 				return overlayStats.Record(OverlayDrawResult::GraphicsError);
 			}
 			if (hr == S_OK)
-				s.nextCapture = now + 200ms;
+				s.captureCadence.Submitted(now);
 		}
 		if (s.view && Clock::now() - s.hintTime < 800ms)
 			overlayStats.Record(s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active()));
