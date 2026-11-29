@@ -1,6 +1,8 @@
 #include "PuzzleSolver.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
 #include <cstdlib>
 #include <queue>
 #include <tuple>
@@ -70,6 +72,85 @@ namespace locksmith
 			std::size_t parent;
 			ActionId action;
 		};
+
+		// Each base-seven digit represents a pin position. For unit effects, one
+		// mask check rejects any action that crosses the end of a plate.
+		SolveResult SolveCompleteSevenPlate(const Topology& topology, const State& initial, const SearchLimits& limits,
+			std::chrono::steady_clock::time_point started)
+		{
+			constexpr std::array weights{1, 7, 49, 343, 2401, 16807, 117649};
+			const auto encode = [&](const State& state)
+			{
+				int code = 0;
+				for (std::size_t i = 0; i < weights.size(); ++i)
+					code += (state[i] + 3) * weights[i];
+				return code;
+			};
+
+			struct EncodedAction
+			{
+				int delta = 0;
+				unsigned forbidden = 0;
+			};
+			std::vector<EncodedAction> actions(topology.actions.size());
+			for (ActionId action = 0; action < actions.size(); ++action)
+			{
+				for (std::size_t plate = 0; plate < weights.size(); ++plate)
+				{
+					const int offset = topology.actions[action].offsets[plate];
+					actions[action].delta += offset * weights[plate];
+					if (offset != 0)
+						actions[action].forbidden |= 1u << (plate * 2 + (offset > 0));
+				}
+			}
+
+			const auto start = encode(initial);
+			const auto goal = encode(topology.goal);
+			constexpr auto unseen = (std::numeric_limits<std::uint32_t>::max)();
+			constexpr std::uint32_t actionMask = 15;
+			std::vector<std::uint32_t> parent(SevenPlateStateCount, unseen);
+			parent[start] = 0;
+			std::vector<int> frontier;
+			frontier.reserve(SevenPlateStateCount);
+			frontier.push_back(start);
+
+			for (std::size_t i = 0; i < frontier.size(); ++i)
+			{
+				if (limits.stop.stop_requested())
+					return {SolveStatus::Cancelled, {}, frontier.size()};
+				if (std::chrono::steady_clock::now() - started >= limits.timeBudget)
+					return {SolveStatus::BudgetExceeded, {}, frontier.size()};
+				const int current = frontier[i];
+				int digits = current;
+				unsigned ends = 0;
+				for (std::size_t plate = 0; plate < weights.size(); ++plate, digits /= 7)
+				{
+					const int digit = digits % 7;
+					if (digit == 0 || digit == 6)
+						ends |= 1u << (plate * 2 + (digit == 6));
+				}
+				for (ActionId action = 0; action < actions.size(); ++action)
+				{
+					const auto& effect = actions[action];
+					if (ends & effect.forbidden)
+						continue;
+					const int next = current + effect.delta;
+					if (parent[next] != unseen)
+						continue;
+					parent[next] = (static_cast<std::uint32_t>(current) << 4) | static_cast<std::uint32_t>(action);
+					frontier.push_back(next);
+					if (next == goal)
+					{
+						std::vector<ActionId> moves;
+						for (int node = goal; node != start; node = static_cast<int>(parent[node] >> 4))
+							moves.push_back(parent[node] & actionMask);
+						std::ranges::reverse(moves);
+						return {SolveStatus::Solved, std::move(moves), frontier.size()};
+					}
+				}
+			}
+			return {SolveStatus::Unsolvable, {}, frontier.size()};
+		}
 
 		SolveResult SolveLargePuzzle(const Topology& topology, const State& initial, const SearchLimits& limits,
 			std::chrono::steady_clock::time_point started)
@@ -217,6 +298,12 @@ namespace locksmith
 			return {SolveStatus::BudgetExceeded, {}};
 		if (initial == topology.goal)
 			return {SolveStatus::Solved, {}, 1};
+		if (initial.size() == 7 && topology.actions.size() == 14 && limits.maxVisited >= SevenPlateStateCount &&
+			std::ranges::all_of(topology.ranges, [](PositionRange range) { return range.minimum == -3 && range.maximum == 3; }) &&
+			std::ranges::all_of(topology.actions, [](const Action& action) {
+				return std::ranges::all_of(action.offsets, [](Position offset) { return offset >= -1 && offset <= 1; });
+			}))
+			return SolveCompleteSevenPlate(topology, initial, limits, started);
 		if (initial.size() >= 7 && !topology.actions.empty())
 			return SolveLargePuzzle(topology, initial, limits, started);
 

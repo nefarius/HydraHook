@@ -119,6 +119,25 @@ namespace
 			"a one-way state outside the goal route is unreachable");
 	}
 
+	void TestCompleteCoupledSevenPlateSearch()
+	{
+		const Topology topology{std::vector<PositionRange>(7, {-3, 3}), State(7, 0), {
+			{{1, 1, -1, -1, -1, 1, 0}}, {{-1, -1, 0, 1, -1, -1, -1}},
+			{{0, 1, 1, 1, -1, -1, -1}}, {{-1, -1, 1, 1, -1, 1, -1}},
+			{{1, 0, 1, 0, -1, -1, -1}}, {{0, 0, -1, 1, -1, 1, -1}},
+			{{1, 1, -1, 1, 1, 0, -1}}, {{-1, 1, 0, -1, 0, 1, -1}},
+			{{1, -1, -1, 1, 1, 0, 0}}, {{-1, 1, -1, -1, -1, 1, 0}},
+			{{0, 1, 0, 0, -1, 1, 1}}, {{-1, 0, 0, 0, 1, -1, -1}},
+			{{-1, 0, 1, 1, 1, 1, 1}}, {{0, -1, 1, -1, 1, -1, -1}}
+		}};
+		const State initial{-2, 3, -2, -1, 2, -2, 1};
+		Check(Solve(topology, initial).status == SolveStatus::BudgetExceeded,
+			"coupled lock exhausts the partial-model search budget");
+		const auto result = Solve(topology, initial, {.maxVisited = SevenPlateStateCount});
+		Check(result.status == SolveStatus::Solved && result.moves.size() == 27 && result.visited > 100'000 &&
+			VerifySolution(topology, initial, result.moves), "full-model search replays a shortest coupled route");
+	}
+
 	void TestLimitsAndValidation()
 	{
 		const Topology topology{{{0, 2}}, {1}, {{{2}}, {{-2}}}};
@@ -541,6 +560,7 @@ int main()
 	TestShortestSolutionAndReplay();
 	TestLimitsAndValidation();
 	TestSevenPlateSearch();
+	TestCompleteCoupledSevenPlateSearch();
 	TestImageRecognition();
 	TestGuidance();
 	TestLearning();

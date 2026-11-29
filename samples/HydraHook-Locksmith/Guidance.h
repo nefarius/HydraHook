@@ -5,6 +5,7 @@
 
 #include <array>
 #include <set>
+#include <string>
 
 namespace locksmith
 {
@@ -50,6 +51,7 @@ namespace locksmith
 		bool settling = false;
 		std::optional<State> expectedMove{};
 		std::optional<SolveStatus> searchFailure{};
+		std::string failedModel{};
 
 		bool operator==(const LearningView&) const = default;
 	};
@@ -133,6 +135,7 @@ namespace locksmith
 		std::optional<ActionId> next_;
 		std::size_t remaining_ = 0;
 		std::optional<SolveStatus> searchFailure_;
+		std::string failedModel_;
 		unsigned missing_ = 0;
 	};
 }
