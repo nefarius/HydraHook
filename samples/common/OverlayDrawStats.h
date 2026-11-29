@@ -21,7 +21,16 @@ namespace hydrahook::samples
 		void Record(OverlayDrawResult result)
 		{
 			counts_[static_cast<unsigned>(result)].fetch_add(1, std::memory_order_relaxed);
-			if ((total_.fetch_add(1, std::memory_order_relaxed) + 1) % 256 != 0)
+			total_.fetch_add(1, std::memory_order_relaxed);
+		}
+
+		void MaybeLog()
+		{
+			const auto total = total_.load(std::memory_order_relaxed);
+			auto last = lastLogged_.load(std::memory_order_relaxed);
+			if (total - last < 256)
+				return;
+			if (!lastLogged_.compare_exchange_strong(last, total, std::memory_order_relaxed))
 				return;
 
 			std::array<unsigned, static_cast<unsigned>(OverlayDrawResult::Count)> interval{};
@@ -35,6 +44,7 @@ namespace hydrahook::samples
 	private:
 		const char* name_;
 		std::atomic<unsigned> total_{};
+		std::atomic<unsigned> lastLogged_{};
 		std::array<std::atomic<unsigned>, static_cast<unsigned>(OverlayDrawResult::Count)> counts_{};
 	};
 }

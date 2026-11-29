@@ -2,6 +2,9 @@
 
 #ifndef HYDRAHOOK_NO_D3D12
 
+#include "Game.h"
+#include "Utils/SrwLock.h"
+
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -11,11 +14,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <new>
-#include <thread>
 #include <utility>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
@@ -23,6 +27,7 @@ using Clock = std::chrono::steady_clock;
 namespace
 {
 	constexpr UINT64 RemovedFence = UINT64_MAX;
+	constexpr std::size_t kMaxPooledBuffers = 3;
 
 	UINT PixelSize(DXGI_FORMAT format)
 	{
@@ -38,10 +43,71 @@ namespace
 			return 0;
 		}
 	}
+
+	struct PooledBuffer
+	{
+		std::unique_ptr<BYTE[]> data;
+		std::size_t capacity = 0;
+	};
+
+	SRWLOCK g_pixelPoolLock = SRWLOCK_INIT;
+	std::vector<PooledBuffer> g_pixelPool;
+	std::atomic<int> g_activeSessions{0};
+
+	BYTE* AcquirePixelBuffer(std::size_t bytes)
+	{
+		{
+			SrwExclusiveLock lock(&g_pixelPoolLock);
+			for (auto it = g_pixelPool.begin(); it != g_pixelPool.end(); ++it)
+			{
+				if (it->capacity >= bytes)
+				{
+					BYTE* pixels = it->data.release();
+					g_pixelPool.erase(it);
+					return pixels;
+				}
+			}
+		}
+		return new (std::nothrow) BYTE[bytes];
+	}
+
+	void ReleasePixelBuffer(BYTE* pixels, std::size_t capacity)
+	{
+		if (!pixels)
+			return;
+		if (g_activeSessions.load(std::memory_order_relaxed) <= 0)
+		{
+			delete[] pixels;
+			return;
+		}
+
+		SrwExclusiveLock lock(&g_pixelPoolLock);
+		if (g_activeSessions.load(std::memory_order_relaxed) <= 0 || g_pixelPool.size() >= kMaxPooledBuffers)
+		{
+			lock.unlock();
+			delete[] pixels;
+			return;
+		}
+		g_pixelPool.push_back({std::unique_ptr<BYTE[]>(pixels), capacity});
+	}
+
+	void ClearPixelPoolIfIdle()
+	{
+		SrwExclusiveLock lock(&g_pixelPoolLock);
+		if (g_activeSessions.load(std::memory_order_relaxed) == 0)
+			g_pixelPool.clear();
+	}
 }
 
 struct _HYDRAHOOK_D3D12_READBACK
 {
+	enum class SlotState
+	{
+		Free,
+		InFlight,
+		Reading
+	};
+
 	struct Slot
 	{
 		ComPtr<ID3D12CommandAllocator> allocator;
@@ -51,6 +117,7 @@ struct _HYDRAHOOK_D3D12_READBACK
 		UINT64 fenceValue = 0;
 		std::uint64_t id = 0;
 		LONGLONG timestampQpc = 0;
+		SlotState state = SlotState::Free;
 	};
 
 	ComPtr<ID3D12Device> device;
@@ -58,6 +125,7 @@ struct _HYDRAHOOK_D3D12_READBACK
 	ComPtr<ID3D12CommandQueue> queue;
 	ComPtr<IUnknown> queueIdentity;
 	ComPtr<ID3D12Fence> fence;
+	HANDLE fenceEvent = nullptr;
 	std::array<Slot, 3> slots;
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
 	D3D12_BOX region{};
@@ -69,6 +137,13 @@ struct _HYDRAHOOK_D3D12_READBACK
 	HRESULT submissionError = S_OK;
 	UINT64 nextFrameId = 1;
 	std::mutex mutex;
+	std::atomic<int> readers{0};
+
+	~_HYDRAHOOK_D3D12_READBACK()
+	{
+		if (fenceEvent)
+			CloseHandle(fenceEvent);
+	}
 };
 
 static HRESULT CreateReadback(ID3D12CommandQueue* Queue, const D3D12_RESOURCE_DESC* SourceDesc,
@@ -133,6 +208,9 @@ static HRESULT CreateReadback(ID3D12CommandQueue* Queue, const D3D12_RESOURCE_DE
 	hr = state->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&state->fence));
 	if (FAILED(hr))
 		return hr;
+	state->fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	if (!state->fenceEvent)
+		return HRESULT_FROM_WIN32(GetLastError());
 
 	D3D12_HEAP_PROPERTIES heap{};
 	heap.Type = D3D12_HEAP_TYPE_READBACK;
@@ -165,6 +243,7 @@ static HRESULT CreateReadback(ID3D12CommandQueue* Queue, const D3D12_RESOURCE_DE
 		if (FAILED(hr))
 			return hr;
 	}
+	g_activeSessions.fetch_add(1, std::memory_order_relaxed);
 	*Readback = state.release();
 	return S_OK;
 }
@@ -196,28 +275,57 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackDestroy(PHYDRAHOOK_D3D12_READBACK* R
 		return S_OK;
 
 	auto& state = **Readback;
-	if (FAILED(state.submissionError) && SUCCEEDED(state.device->GetDeviceRemovedReason()))
+	if (FAILED(state.submissionError) && state.fence->GetCompletedValue() != RemovedFence)
 	{
 		// A successful signal on this queue covers the copy whose original signal failed.
 		const HRESULT hr = state.queue->Signal(state.fence.Get(), state.lastFence);
-		if (FAILED(hr) && SUCCEEDED(state.device->GetDeviceRemovedReason()))
+		if (FAILED(hr) && state.fence->GetCompletedValue() != RemovedFence)
 			return hr;
 		if (SUCCEEDED(hr))
 			state.submissionError = S_OK;
 	}
 
 	const auto started = Clock::now();
-	while (state.fence->GetCompletedValue() < state.lastFence)
+	if (state.fence->GetCompletedValue() < state.lastFence)
 	{
-		if (FAILED(state.device->GetDeviceRemovedReason()))
-			break;
-		if (std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started) >= std::chrono::milliseconds(TimeoutMs))
+		if (TimeoutMs == 0)
 			return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		if (state.fenceEvent)
+		{
+			const HRESULT waitHr = state.fence->SetEventOnCompletion(state.lastFence, state.fenceEvent);
+			if (FAILED(waitHr))
+				return waitHr;
+			if (WaitForSingleObject(state.fenceEvent, TimeoutMs) != WAIT_OBJECT_0)
+				return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+		}
+		else
+		{
+			while (state.fence->GetCompletedValue() < state.lastFence)
+			{
+				if (state.fence->GetCompletedValue() == RemovedFence)
+					break;
+				if (std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started)
+					>= std::chrono::milliseconds(TimeoutMs))
+					return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+				SwitchToThread();
+			}
+		}
+	}
+
+	while (state.readers.load(std::memory_order_acquire) > 0)
+	{
+		if (TimeoutMs == 0)
+			return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+		if (std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started)
+			>= std::chrono::milliseconds(TimeoutMs))
+			return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+		SwitchToThread();
 	}
 
 	delete *Readback;
 	*Readback = nullptr;
+	if (g_activeSessions.fetch_sub(1, std::memory_order_acq_rel) == 1)
+		ClearPixelPoolIfIdle();
 	return S_OK;
 }
 
@@ -235,38 +343,76 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 			identity.Get() != state.queueIdentity.Get())
 			return S_FALSE;
 	}
-	const std::unique_lock lock(state.mutex, std::try_to_lock);
+	std::unique_lock lock(state.mutex, std::try_to_lock);
 	if (!lock.owns_lock())
 		return S_FALSE;
-	if (state.fence->GetCompletedValue() == RemovedFence || FAILED(state.device->GetDeviceRemovedReason()))
+	const auto completed = state.fence->GetCompletedValue();
+	if (completed == RemovedFence)
+	{
+		(void)state.device->GetDeviceRemovedReason();
 		return DXGI_ERROR_DEVICE_REMOVED;
+	}
 	if (FAILED(state.submissionError))
 		return state.submissionError;
 
-	const auto slot = std::ranges::find_if(state.slots, [](const auto& entry) { return entry.fenceValue == 0; });
+	ComPtr<ID3D12Resource> retired[3];
+	std::size_t retiredCount = 0;
+	for (auto& slot : state.slots)
+	{
+		if (slot.state == _HYDRAHOOK_D3D12_READBACK::SlotState::InFlight && slot.fenceValue != 0
+			&& slot.fenceValue <= completed)
+		{
+			retired[retiredCount++] = std::move(slot.source);
+			slot.fenceValue = 0;
+			slot.state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
+		}
+	}
+
+	const auto slot = std::ranges::find_if(state.slots, [](const auto& entry)
+	{
+		return entry.state == _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
+	});
 	if (slot == state.slots.end())
+	{
+		lock.unlock();
 		return S_FALSE;
+	}
 
 	const auto desc = Source->GetDesc();
 	const auto& footprint = state.footprint.Footprint;
 	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
 		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.Width != state.sourceWidth ||
 		desc.Height != state.sourceHeight || desc.Format != footprint.Format)
+	{
+		lock.unlock();
 		return DXGI_ERROR_INVALID_CALL;
+	}
 
 	ComPtr<IUnknown> sourceDevice;
 	HRESULT hr = Source->GetDevice(IID_PPV_ARGS(&sourceDevice));
 	if (FAILED(hr))
+	{
+		lock.unlock();
 		return hr;
+	}
 	if (sourceDevice.Get() != state.deviceIdentity.Get())
+	{
+		lock.unlock();
 		return E_INVALIDARG;
+	}
 
 	hr = slot->allocator->Reset();
 	if (FAILED(hr))
+	{
+		lock.unlock();
 		return hr;
+	}
 	hr = slot->list->Reset(slot->allocator.Get(), nullptr);
 	if (FAILED(hr))
+	{
+		lock.unlock();
 		return hr;
+	}
 
 	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -288,19 +434,30 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 	slot->list->ResourceBarrier(1, &barrier);
 	hr = slot->list->Close();
 	if (FAILED(hr))
+	{
+		lock.unlock();
 		return hr;
+	}
 
 	slot->source = Source;
 	slot->fenceValue = ++state.lastFence;
 	slot->id = state.nextFrameId++;
+	slot->state = _HYDRAHOOK_D3D12_READBACK::SlotState::InFlight;
 	LARGE_INTEGER timestamp{};
 	QueryPerformanceCounter(&timestamp);
 	slot->timestampQpc = timestamp.QuadPart;
 	ID3D12CommandList* lists[]{slot->list.Get()};
-	state.queue->ExecuteCommandLists(1, lists);
+	{
+		ScopedSuppressD3D12QueueCapture suppress;
+		state.queue->ExecuteCommandLists(1, lists);
+	}
 	hr = state.queue->Signal(state.fence.Get(), slot->fenceValue);
 	if (FAILED(hr))
 		state.submissionError = hr;
+
+	lock.unlock();
+	for (std::size_t i = 0; i < retiredCount; ++i)
+		retired[i].Reset();
 	return hr;
 }
 
@@ -310,65 +467,112 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTryReadLatest(PHYDRAHOOK_D3D12_READB
 	if (!Readback || !Frame || Frame->Pixels)
 		return E_INVALIDARG;
 	auto& state = *Readback;
-	const std::unique_lock lock(state.mutex, std::try_to_lock);
+	std::unique_lock lock(state.mutex, std::try_to_lock);
 	if (!lock.owns_lock())
 		return S_FALSE;
 
 	const auto completed = state.fence->GetCompletedValue();
-	if (completed == RemovedFence || FAILED(state.device->GetDeviceRemovedReason()))
+	if (completed == RemovedFence)
+	{
+		(void)state.device->GetDeviceRemovedReason();
 		return DXGI_ERROR_DEVICE_REMOVED;
+	}
 	if (FAILED(state.submissionError))
 		return state.submissionError;
 
 	_HYDRAHOOK_D3D12_READBACK::Slot* newest = nullptr;
+	ComPtr<ID3D12Resource> retired[3];
+	std::size_t retiredCount = 0;
 	for (auto& slot : state.slots)
 	{
-		if (slot.fenceValue != 0 && slot.fenceValue <= completed)
+		if (slot.state != _HYDRAHOOK_D3D12_READBACK::SlotState::InFlight || slot.fenceValue == 0
+			|| slot.fenceValue > completed)
+			continue;
+		if (!newest || slot.fenceValue > newest->fenceValue)
 		{
-			slot.source.Reset();
-			if (!newest || slot.fenceValue > newest->fenceValue)
-				newest = &slot;
+			if (newest)
+			{
+				retired[retiredCount++] = std::move(newest->source);
+				newest->fenceValue = 0;
+				newest->state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
+			}
+			newest = &slot;
+		}
+		else
+		{
+			retired[retiredCount++] = std::move(slot.source);
+			slot.fenceValue = 0;
+			slot.state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
 		}
 	}
 	if (!newest)
 		return S_FALSE;
 
+	newest->state = _HYDRAHOOK_D3D12_READBACK::SlotState::Reading;
+	state.readers.fetch_add(1, std::memory_order_acq_rel);
+	retired[retiredCount++] = std::move(newest->source);
+	lock.unlock();
+
 	const auto& footprint = state.footprint.Footprint;
-	std::unique_ptr<BYTE[]> pixels(new (std::nothrow) BYTE[static_cast<SIZE_T>(state.rowBytes) * footprint.Height]);
+	const std::size_t bytes = static_cast<std::size_t>(state.rowBytes) * footprint.Height;
+	BYTE* pixels = AcquirePixelBuffer(bytes);
 	if (!pixels)
+	{
+		{
+			std::lock_guard relock(state.mutex);
+			newest->fenceValue = 0;
+			newest->state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
+		}
+		state.readers.fetch_sub(1, std::memory_order_release);
 		return E_OUTOFMEMORY;
+	}
+
 	const D3D12_RANGE readRange{static_cast<SIZE_T>(state.footprint.Offset), static_cast<SIZE_T>(state.readbackBytes)};
 	void* mapped = nullptr;
 	const HRESULT hr = newest->readback->Map(0, &readRange, &mapped);
 	if (FAILED(hr))
+	{
+		ReleasePixelBuffer(pixels, bytes);
+		{
+			std::lock_guard relock(state.mutex);
+			newest->fenceValue = 0;
+			newest->state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
+		}
+		state.readers.fetch_sub(1, std::memory_order_release);
 		return hr;
+	}
 
 	const auto* src = static_cast<const std::byte*>(mapped) + static_cast<std::size_t>(state.footprint.Offset);
 	for (UINT row = 0; row < footprint.Height; ++row)
 	{
-		std::memcpy(pixels.get() + static_cast<SIZE_T>(row) * state.rowBytes,
+		std::memcpy(pixels + static_cast<SIZE_T>(row) * state.rowBytes,
 			src + static_cast<std::size_t>(row) * footprint.RowPitch, state.rowBytes);
 	}
 	const D3D12_RANGE noWrites{};
 	newest->readback->Unmap(0, &noWrites);
 
-	for (auto& slot : state.slots)
 	{
-		if (slot.fenceValue != 0 && slot.fenceValue <= completed)
-			slot.fenceValue = 0;
+		std::lock_guard relock(state.mutex);
+		newest->fenceValue = 0;
+		newest->state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
 	}
+	state.readers.fetch_sub(1, std::memory_order_release);
+
 	*Frame = {footprint.Width, footprint.Height, state.rowBytes, footprint.Format,
-		newest->id, newest->timestampQpc, pixels.release()};
+		newest->id, newest->timestampQpc, pixels};
 	return S_OK;
 }
 
 HYDRAHOOK_API void HydraHookD3D12ReadbackReleaseFrame(HYDRAHOOK_D3D12_READBACK_FRAME* Frame)
 {
-	if (Frame)
+	if (!Frame)
+		return;
+	if (Frame->Pixels)
 	{
-		delete[] Frame->Pixels;
-		*Frame = {};
+		const std::size_t bytes = static_cast<std::size_t>(Frame->RowPitch) * Frame->Height;
+		ReleasePixelBuffer(Frame->Pixels, bytes);
 	}
+	*Frame = {};
 }
 
 #endif

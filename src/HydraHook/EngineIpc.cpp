@@ -18,6 +18,7 @@
 
 #include "EngineIpc.h"
 #include "Engine.h"
+#include "Utils/SrwLock.h"
 
 #include <spdlog/spdlog.h>
 
@@ -124,20 +125,22 @@ namespace
 
 		bool retry = false;
 		HANDLE thread = nullptr;
-		if (TryAcquireSRWLockExclusive(&target->LifecycleLock))
 		{
-			if (target->EngineThread != nullptr
-				&& !DuplicateHandle(GetCurrentProcess(), target->EngineThread, GetCurrentProcess(), &thread,
-				                    SYNCHRONIZE, FALSE, 0))
+			SrwTryExclusiveLock lifecycle(&target->LifecycleLock);
+			if (lifecycle)
 			{
-				thread = nullptr;
+				if (target->EngineThread != nullptr
+					&& !DuplicateHandle(GetCurrentProcess(), target->EngineThread, GetCurrentProcess(), &thread,
+					                    SYNCHRONIZE, FALSE, 0))
+				{
+					thread = nullptr;
+					retry = true;
+				}
+			}
+			else
+			{
 				retry = true;
 			}
-			ReleaseSRWLockExclusive(&target->LifecycleLock);
-		}
-		else
-		{
-			retry = true;
 		}
 
 		if (thread != nullptr)

@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -262,8 +263,8 @@ namespace
 		Require(host.swapChain->Present(0, 0), "present the composited frame");
 		host.FinishGpuWork();
 
-		Check(Submit(host, capture, host.queue.Get()) == S_FALSE,
-			"a slow consumer keeps the completed ring bounded");
+		Check(Submit(host, capture, host.queue.Get()) == S_OK,
+			"completed slots are reclaimed without a consumer");
 		HYDRAHOOK_D3D12_READBACK_FRAME beforeOverlay{};
 		std::jthread worker([&]
 		{
@@ -271,7 +272,7 @@ namespace
 			Check(HydraHookD3D12ReadbackTryReadLatest(capture, &unread) == S_FALSE, "consumer drops older completed frames");
 		});
 		worker.join();
-		Check(beforeOverlay.Id == 3, "newest of the readback ring");
+		Check(beforeOverlay.Id == 3, "newest completed frame is kept while the reclaimed slot is still in flight");
 		CheckPattern(beforeOverlay, 71, 39, DXGI_FORMAT_R8G8B8A8_UNORM);
 
 		const auto nextDraw = host.Draw(false);
@@ -290,6 +291,51 @@ namespace
 		HydraHookD3D12ReadbackReleaseFrame(&next);
 		HydraHookD3D12ReadbackReleaseFrame(&beforeOverlay);
 		Check(!next.Pixels && !beforeOverlay.Pixels, "release clears the frame");
+	}
+
+	void TestConcurrentSubmitAndRead(Host& host)
+	{
+		PHYDRAHOOK_D3D12_READBACK capture = nullptr;
+		Require(CreateReadback(host, &capture), "create concurrent capture");
+		{
+			const auto draw = host.Draw(false);
+			Check(Submit(host, capture, host.queue.Get()) == S_OK, "seed a completed frame");
+			host.FinishGpuWork();
+		}
+		std::atomic<int> reads{0};
+		std::atomic<int> submits{0};
+		std::jthread reader([&]
+		{
+			for (int i = 0; i < 40; ++i)
+			{
+				HYDRAHOOK_D3D12_READBACK_FRAME frame{};
+				if (HydraHookD3D12ReadbackTryReadLatest(capture, &frame) == S_OK)
+				{
+					reads.fetch_add(1);
+					HydraHookD3D12ReadbackReleaseFrame(&frame);
+				}
+				std::this_thread::yield();
+			}
+		});
+		for (int i = 0; i < 40; ++i)
+		{
+			const auto draw = host.Draw(false);
+			if (Submit(host, capture, host.queue.Get()) == S_OK)
+				submits.fetch_add(1);
+			host.FinishGpuWork();
+		}
+		reader.join();
+		Check(submits.load() > 0, "TrySubmit succeeds while a consumer copies");
+		Check(reads.load() > 0, "TryReadLatest copies while Present submits");
+		HYDRAHOOK_D3D12_READBACK_FRAME surviving{};
+		Check(HydraHookD3D12ReadbackTryReadLatest(capture, &surviving) == S_OK || surviving.Pixels == nullptr,
+			"final poll after concurrent work");
+		Require(HydraHookD3D12ReadbackDestroy(&capture, 2000), "destroy after concurrent submit and read");
+		if (surviving.Pixels)
+		{
+			HydraHookD3D12ReadbackReleaseFrame(&surviving);
+			Check(!surviving.Pixels, "frame outlives HydraHookD3D12ReadbackDestroy");
+		}
 	}
 
 	void TestOverlayFrames(Host& host)
@@ -388,6 +434,7 @@ int main()
 	Host host;
 	PHYDRAHOOK_D3D12_READBACK capture = nullptr;
 	TestBoundedCapture(host, capture);
+	TestConcurrentSubmitAndRead(host);
 	TestRegionCapture(host);
 	TestOverlayFrames(host);
 	TestSwapChainReplacement(host, capture);

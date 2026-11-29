@@ -65,6 +65,23 @@ private:
 	D3D12ResizePreExtension* previous;
 };
 
+#ifndef HYDRAHOOK_NO_D3D12
+inline thread_local bool g_suppressD3D12QueueCapture = false;
+
+/** @brief Suppresses ExecuteCommandLists queue observation on this thread (readback, worker probes). */
+struct ScopedSuppressD3D12QueueCapture
+{
+	bool previous;
+	ScopedSuppressD3D12QueueCapture() noexcept : previous(g_suppressD3D12QueueCapture)
+	{
+		g_suppressD3D12QueueCapture = true;
+	}
+	~ScopedSuppressD3D12QueueCapture() { g_suppressD3D12QueueCapture = previous; }
+	ScopedSuppressD3D12QueueCapture(const ScopedSuppressD3D12QueueCapture&) = delete;
+	ScopedSuppressD3D12QueueCapture& operator=(const ScopedSuppressD3D12QueueCapture&) = delete;
+};
+#endif
+
 ID3D12CommandQueue* GetUniformD3D12PresentQueue(UINT bufferCount, IUnknown* const* presentQueues);
 
 /**
