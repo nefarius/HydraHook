@@ -301,8 +301,18 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackDestroy(PHYDRAHOOK_D3D12_READBACK* R
 			const HRESULT waitHr = state.fence->SetEventOnCompletion(state.lastFence, state.fenceEvent);
 			if (FAILED(waitHr))
 				return waitHr;
-			if (WaitForSingleObject(state.fenceEvent, TimeoutMs) != WAIT_OBJECT_0)
-				return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+			while (state.fence->GetCompletedValue() < state.lastFence)
+			{
+				if (state.fence->GetCompletedValue() == RemovedFence)
+					break;
+				const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+					Clock::now() - started);
+				const auto limit = std::chrono::milliseconds(TimeoutMs);
+				if (elapsed >= limit)
+					return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+				const DWORD remaining = static_cast<DWORD>((limit - elapsed).count());
+				WaitForSingleObject(state.fenceEvent, remaining);
+			}
 		}
 		else
 		{

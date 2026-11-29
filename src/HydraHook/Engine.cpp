@@ -1049,6 +1049,7 @@ void HydraHookLoggingDisableAsync()
 		catch (const std::exception&)
 		{
 		}
+		g_hostLogger.reset();
 	}
 
 	pool.reset();
@@ -1079,13 +1080,12 @@ static std::shared_ptr<spdlog::logger> GetHostLogger()
 			return g_hostLogger;
 	}
 
-	auto base = spdlog::get("HYDRAHOOK");
-	if (!base)
-		return nullptr;
-
 	SrwExclusiveLock lock(&g_hostLoggerLock);
 	if (g_hostLogger)
 		return g_hostLogger;
+	auto base = spdlog::get("HYDRAHOOK");
+	if (!base)
+		return nullptr;
 	g_hostLogger = base->clone("host");
 	return g_hostLogger;
 }
