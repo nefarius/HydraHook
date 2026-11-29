@@ -42,6 +42,9 @@ namespace locksmith
 		InvalidPuzzle
 	};
 
+	// Seven plates with seven positions each.
+	inline constexpr std::size_t SevenPlateStateCount = 823'543;
+
 	struct SearchLimits
 	{
 		std::size_t maxVisited = 100'000;

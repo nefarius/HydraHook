@@ -73,7 +73,12 @@ namespace locksmith
 			else
 			{
 				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", view.learned, view.plateCount * 2);
-				std::snprintf(instruction, sizeof(instruction), "%s", view.settling ? "Waiting for plates" : "No move found");
+				const char* message = view.settling ? "Waiting for plates" : "No move found";
+				if (view.searchFailure == SolveStatus::BudgetExceeded)
+					message = "Search limit reached";
+				else if (view.searchFailure == SolveStatus::Unsolvable)
+					message = "No route with learned effects";
+				std::snprintf(instruction, sizeof(instruction), "%s", message);
 			}
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
 			auto* font = ImGui::GetFont();

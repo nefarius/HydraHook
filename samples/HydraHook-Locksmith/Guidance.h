@@ -5,6 +5,7 @@
 
 #include <array>
 #include <set>
+#include <string>
 
 namespace locksmith
 {
@@ -49,6 +50,8 @@ namespace locksmith
 		std::size_t learned = 0;
 		bool settling = false;
 		std::optional<State> expectedMove{};
+		std::optional<SolveStatus> searchFailure{};
+		std::string failedModel{};
 
 		bool operator==(const LearningView&) const = default;
 	};
@@ -60,6 +63,7 @@ namespace locksmith
 		void Start();
 		void Stop() { active_ = false; }
 		bool Active() const { return active_; }
+		bool InputLimitReached() const { return inputLimitReached_; }
 		bool ReplacingPick() const { return active_ && replacingPick_; }
 		std::optional<PickBreak> ObservePick(const vision::Reading& reading, Time captured);
 		void Expire(Time now);
@@ -82,7 +86,9 @@ namespace locksmith
 		State previousPositions_;
 		std::optional<std::size_t> previousSelected_;
 		bool lockMissing_ = false;
-		unsigned inputs_ = 0;
+		unsigned moveInputs_ = 0;
+		std::size_t selectionInputs_ = 0;
+		bool inputLimitReached_ = false;
 		unsigned breaks_ = 0;
 		bool active_ = false;
 		bool replacingPick_ = false;
@@ -131,6 +137,8 @@ namespace locksmith
 		State plannedFrom_;
 		std::optional<ActionId> next_;
 		std::size_t remaining_ = 0;
+		std::optional<SolveStatus> searchFailure_;
+		std::string failedModel_;
 		unsigned missing_ = 0;
 	};
 }

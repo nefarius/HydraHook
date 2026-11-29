@@ -77,6 +77,67 @@ namespace
 			"the initial goal requires zero moves");
 	}
 
+	void TestSevenPlateSearch()
+	{
+		Topology topology{std::vector<PositionRange>(7, {-3, 3}), State(7, 0), {}};
+		for (std::size_t plate = 0; plate < 7; ++plate)
+		{
+			State offsets(7, 0);
+			offsets[plate] = -1;
+			topology.actions.push_back({offsets});
+			offsets[plate] = 1;
+			topology.actions.push_back({offsets});
+		}
+		const State initial(7, 3);
+		const auto result = Solve(topology, initial);
+		Check(result.status == SolveStatus::Solved && result.moves.size() == 21,
+			"solve a seven-plate corner within the default search limits");
+		Check(VerifySolution(topology, initial, result.moves), "replay all 21 seven-plate moves");
+		Check(Solve(topology, initial).moves == result.moves, "large searches are deterministic");
+		SearchLimits limits;
+		limits.maxVisited = 10;
+		const auto bounded = Solve(topology, initial, limits);
+		Check(bounded.status == SolveStatus::BudgetExceeded && bounded.visited == limits.maxVisited,
+			"directed search respects the visit budget");
+
+		const Topology shortRoute{std::vector<PositionRange>(7, {0, 1}), {1, 0, 0, 0, 0, 0, 0},
+			{{{1, 0, 0, 0, 0, 0, 0}}, {{0, 1, 0, 0, 0, 0, 0}}}};
+		limits.maxVisited = 2;
+		const auto atLimit = Solve(shortRoute, State(7, 0), limits);
+		Check(atLimit.status == SolveStatus::Solved && atLimit.moves == std::vector<ActionId>{0} &&
+			atLimit.visited == limits.maxVisited, "a goal admitted at the visit limit is returned");
+
+		Topology directed{std::vector<PositionRange>(7, {0, 2}), {2, 0, 0, 0, 0, 0, 0},
+			{{{1, 1, 0, 0, 0, 0, 0}}, {{0, -1, 0, 0, 0, 0, 0}}}};
+		const State start(7, 0);
+		const auto oneWay = Solve(directed, start);
+		Check(oneWay.status == SolveStatus::Solved && oneWay.moves.size() == 4 &&
+			VerifySolution(directed, start, oneWay.moves),
+			"the large solver finds a shortest route with coupled one-way actions");
+		directed.goal[0] = 0;
+		Check(Solve(directed, {1, 0, 0, 0, 0, 0, 0}).status == SolveStatus::Unsolvable,
+			"a one-way state outside the goal route is unreachable");
+	}
+
+	void TestCompleteCoupledSevenPlateSearch()
+	{
+		const Topology topology{std::vector<PositionRange>(7, {-3, 3}), State(7, 0), {
+			{{1, 1, -1, -1, -1, 1, 0}}, {{-1, -1, 0, 1, -1, -1, -1}},
+			{{0, 1, 1, 1, -1, -1, -1}}, {{-1, -1, 1, 1, -1, 1, -1}},
+			{{1, 0, 1, 0, -1, -1, -1}}, {{0, 0, -1, 1, -1, 1, -1}},
+			{{1, 1, -1, 1, 1, 0, -1}}, {{-1, 1, 0, -1, 0, 1, -1}},
+			{{1, -1, -1, 1, 1, 0, 0}}, {{-1, 1, -1, -1, -1, 1, 0}},
+			{{0, 1, 0, 0, -1, 1, 1}}, {{-1, 0, 0, 0, 1, -1, -1}},
+			{{-1, 0, 1, 1, 1, 1, 1}}, {{0, -1, 1, -1, 1, -1, -1}}
+		}};
+		const State initial{-2, 3, -2, -1, 2, -2, 1};
+		Check(Solve(topology, initial).status == SolveStatus::BudgetExceeded,
+			"coupled lock exhausts the partial-model search budget");
+		const auto result = Solve(topology, initial, {.maxVisited = SevenPlateStateCount});
+		Check(result.status == SolveStatus::Solved && result.moves.size() == 27 && result.visited > 100'000 &&
+			VerifySolution(topology, initial, result.moves), "full-model search replays a shortest coupled route");
+	}
+
 	void TestLimitsAndValidation()
 	{
 		const Topology topology{{{0, 2}}, {1}, {{{2}}, {{-2}}}};
@@ -405,6 +466,58 @@ namespace
 		Check(!sample() && !run.Active(), "the lock closing after the final move ends auto mode without a timeout");
 	}
 
+	void TestAutoInputLimits()
+	{
+		using namespace std::chrono_literals;
+		AutoRun run;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, State(7, 1), 0};
+		std::optional<LearningView> view = LearningView{.plateCount = 7};
+		const auto tap = [&] {
+			for (int frame = 0; frame < 2; ++frame)
+			{
+				time += 200ms;
+				if (auto key = run.Step(reading, view, time, time + 1ms, true))
+					return key;
+			}
+			return std::optional<char>{};
+		};
+
+		run.Start();
+		for (unsigned move = 0; move < 160; ++move)
+		{
+			const std::size_t target = move % 2 ? 0 : 6;
+			const char key = reading.positions[target] == 1 ? 'A' : 'D';
+			view->hint = Hint{target, *reading.selected, key, 160 - move};
+			view->expectedMove = reading.positions;
+			(*view->expectedMove)[target] += key == 'A' ? 1 : -1;
+			while (*reading.selected != target)
+			{
+				const bool down = *reading.selected < target;
+				Check(tap() == (down ? 'S' : 'W'), "navigation is independent of the plate move budget");
+				if (down)
+					++*reading.selected;
+				else
+					--*reading.selected;
+				view->hint->selected = *reading.selected;
+			}
+			Check(tap() == key, "auto mode keeps moving after more than 160 combined inputs");
+			reading.positions = *view->expectedMove;
+		}
+		Check(!tap() && !run.Active() && run.InputLimitReached(), "the A/D move budget still stops runaway input");
+
+		run.Start();
+		for (int navigation = 0; navigation < 6; ++navigation)
+		{
+			const bool down = *reading.selected == 0;
+			view->hint = Hint{down ? 1u : 0u, *reading.selected, 'A', 1};
+			Check(tap() == (down ? 'S' : 'W'), "confirmed selection advances up to one traversal");
+			reading.selected = down ? 1u : 0u;
+		}
+		view->hint = Hint{1, 0, 'A', 1};
+		Check(!tap() && !run.Active() && run.InputLimitReached(), "a changing hint cannot navigate indefinitely");
+	}
+
 	void TestAutoPickRecovery()
 	{
 		using namespace std::chrono_literals;
@@ -498,10 +611,13 @@ int main()
 	TestPuzzleIntegers();
 	TestShortestSolutionAndReplay();
 	TestLimitsAndValidation();
+	TestSevenPlateSearch();
+	TestCompleteCoupledSevenPlateSearch();
 	TestImageRecognition();
 	TestGuidance();
 	TestLearning();
 	TestAutoRun();
+	TestAutoInputLimits();
 	TestAutoPickRecovery();
 	TestResumeAndAlternateProbe();
 	std::cout << "Locksmith solver and vision tests passed\n";

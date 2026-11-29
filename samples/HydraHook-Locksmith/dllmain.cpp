@@ -214,7 +214,8 @@ namespace
 			HydraHookEngineLogInfo("Locksmith auto tapped %c", *key);
 		}
 		else if (active && !s.automatic.Active())
-			HydraHookEngineLogInfo("Locksmith auto mode stopped after the lock reading changed");
+			HydraHookEngineLogInfo(s.automatic.InputLimitReached() ? "Locksmith auto mode reached its input limit" :
+				"Locksmith auto mode stopped after the lock reading changed");
 	}
 
 	void Work(std::stop_token stop, Session* s)
@@ -417,6 +418,14 @@ namespace
 						{
 							s->effectCount = view->learned;
 							HydraHookEngineLogInfo("Locksmith measured effects: %zu/%zu", s->effectCount, view->plateCount * 2);
+						}
+						if (view && view->searchFailure && !view->failedModel.empty() &&
+							(!s->view || s->view->searchFailure != view->searchFailure || s->view->failedModel != view->failedModel))
+						{
+							HydraHookEngineLogInfo("Locksmith search: %s (%s)",
+								*view->searchFailure == locksmith::SolveStatus::BudgetExceeded ? "limit reached" :
+								*view->searchFailure == locksmith::SolveStatus::Unsolvable ? "no route" : "invalid result",
+								view->failedModel.c_str());
 						}
 						if (view && view->hint && (!s->view || s->view->hint != view->hint || s->view->plateCount != view->plateCount))
 						{

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -184,6 +185,8 @@ namespace locksmith
 		plannedFrom_ = state;
 		next_.reset();
 		remaining_ = 0;
+		searchFailure_.reset();
+		failedModel_.clear();
 		Topology topology{std::vector<PositionRange>(state.size(), {-3, 3}), State(state.size(), 0), {}};
 		std::vector<ActionId> known;
 		const auto actionCount = state.size() * 2;
@@ -195,7 +198,10 @@ namespace locksmith
 				known.push_back(id);
 			}
 		}
-		const auto result = Solve(topology, state, SearchLimits{.stop = stop});
+		SearchLimits limits{.stop = stop};
+		if (state.size() == 7 && known.size() == actionCount)
+			limits.maxVisited = SevenPlateStateCount;
+		const auto result = Solve(topology, state, limits);
 		if (result.status == SolveStatus::Solved && !result.moves.empty() && VerifySolution(topology, state, result.moves))
 		{
 			next_ = known[result.moves.front()];
@@ -203,7 +209,24 @@ namespace locksmith
 			return;
 		}
 		if (known.size() == actionCount)
+		{
+			searchFailure_ = result.status == SolveStatus::Solved ? SolveStatus::InvalidPuzzle : result.status;
+			if (!stop.stop_requested())
+			{
+				std::ostringstream model;
+				model << "visited=" << result.visited << " state:";
+				for (const auto position : state)
+					model << ' ' << static_cast<int>(position);
+				for (ActionId action = 0; action < topology.actions.size(); ++action)
+				{
+					model << " | " << action / 2 + 1 << (action % 2 ? 'D' : 'A') << ':';
+					for (const auto offset : topology.actions[action].offsets)
+						model << ' ' << static_cast<int>(offset);
+				}
+				failedModel_ = model.str();
+			}
 			return;
+		}
 
 		// Take the shortest available route to a legal position for another probe.
 		struct PositionToProbe
@@ -285,6 +308,8 @@ namespace locksmith
 			stable_ = sample;
 			if (plannedFrom_ != sample.positions)
 				Plan(sample.positions, stop);
+			view.searchFailure = searchFailure_;
+			view.failedModel = failedModel_;
 			if (next_)
 			{
 				view.hint = Hint{*next_ / 2, sample.selected, *next_ % 2 ? 'D' : 'A', remaining_};
@@ -408,7 +433,7 @@ namespace locksmith
 			replacingPick_ = false;
 			breakConfirmed_ = false;
 		}
-		if (!view->hint || inputs_ >= 160)
+		if (!view->hint)
 		{
 			Stop();
 			return {};
@@ -424,7 +449,16 @@ namespace locksmith
 		}
 		char key = hint.key;
 		auto expected = view->expectedMove;
-		if (hint.plate != *reading.selected)
+		const bool selecting = hint.plate != *reading.selected;
+		// A route can cross the whole lock between moves. Bound navigation
+		// separately so confirmed W/S taps do not exhaust the A/D budget.
+		if (moveInputs_ >= 160 || (selecting && selectionInputs_ >= reading.positions.size() - 1))
+		{
+			inputLimitReached_ = true;
+			Stop();
+			return {};
+		}
+		if (selecting)
 		{
 			key = hint.plate < *reading.selected ? 'W' : 'S';
 			expected = reading.positions;
@@ -438,7 +472,13 @@ namespace locksmith
 		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now, reading.pickCounter};
 		previousSelected_.reset();
 		lockMissing_ = false;
-		++inputs_;
+		if (selecting)
+			++selectionInputs_;
+		else
+		{
+			++moveInputs_;
+			selectionInputs_ = 0;
+		}
 		return key;
 	}
 }
