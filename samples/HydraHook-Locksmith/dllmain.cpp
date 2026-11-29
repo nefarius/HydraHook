@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <utility>
 #include <thread>
+#include <vector>
 
 #pragma comment(linker, "/EXPORT:DetourFinishHelperProcess,@1,NONAME")
 #pragma comment(linker, "/INCLUDE:__imp_D3D12CreateDevice")
@@ -243,8 +244,10 @@ namespace
 			HydraHookEngineLogInfo(guidance ? "Locksmith profile loaded" : "Locksmith learning move effects");
 
 			std::uint64_t lastGeneration = 0;
+			std::vector<std::uint8_t> rgb;
 			while (!stop.stop_requested())
 			{
+				overlayStats.MaybeLog();
 				ReadbackFrame frame;
 				Clock::time_point frameTime;
 				std::array<KeyEvent, 8> events{};
@@ -355,7 +358,7 @@ namespace
 							learner.Reset();
 						lastGeneration = generation;
 					}
-					const auto rgb = ToRgb8(frame);
+					ToRgb8(frame, rgb);
 					constexpr auto region = locksmith::vision::RecognitionRegion;
 					const auto reading = locksmith::vision::ReadLock(
 						{frame.Width, frame.Height, frame.Width * 3, rgb, region.x, region.y});

@@ -15,6 +15,9 @@
 #include "Game/Game.h"
 #include "Utils/Global.h"
 #include "Utils/Hook.h"
+#include "Utils/SrwLock.h"
+#include "OverlayDrawStats.h"
+#include "RgbReadback.h"
 #include "FpsConfig.h"
 #include "FrameRate.h"
 #include "InitGuard.h"
@@ -24,7 +27,11 @@
 
 #include <wrl/client.h>
 
+#include <spdlog/spdlog.h>
+
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <new>
 #include <chrono>
 #include <clocale>
@@ -34,6 +41,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -279,6 +287,9 @@ namespace
 
             std::string longMessage(300, 'A');
             HydraHookEngineLogInfo("%s", longMessage.c_str());
+            const auto disabledLogger = spdlog::get("HYDRAHOOK");
+            Check(disabledLogger && disabledLogger->level() == spdlog::level::off,
+                  "disabled logging leaves the logger level off", __FILE__, __LINE__);
             Check(HydraHookEngineUnhook(created) == HYDRAHOOK_ERROR_NONE, "unhook disabled logger", __FILE__, __LINE__);
             Check(HydraHookEngineDestroy(GetModuleHandleA(nullptr)) == HYDRAHOOK_ERROR_NONE,
                   "destroy disabled logger", __FILE__, __LINE__);
@@ -1898,13 +1909,169 @@ static void TestD3D12ResizeQueues()
     DestroyWindow(window);
 }
 
+    void TestSrwLock()
+    {
+        SRWLOCK lock = SRWLOCK_INIT;
+        {
+            SrwExclusiveLock exclusive(&lock);
+            exclusive.unlock();
+            exclusive.unlock();
+            SrwSharedLock shared(&lock);
+            shared.unlock();
+            shared.unlock();
+        }
+
+        {
+            SrwSharedLock shared(&lock);
+            SrwTryExclusiveLock exclusive(&lock);
+            Check(!exclusive, "exclusive try fails while shared is held", __FILE__, __LINE__);
+            Check(!exclusive.owns_lock(), "failed exclusive try does not own the lock", __FILE__, __LINE__);
+        }
+
+        {
+            SrwExclusiveLock exclusive(&lock);
+            SrwTrySharedLock shared(&lock);
+            Check(!shared, "shared try fails while exclusive is held", __FILE__, __LINE__);
+        }
+
+        {
+            SrwTryExclusiveLock exclusive(&lock);
+            Check(static_cast<bool>(exclusive) && exclusive.owns_lock(), "exclusive try succeeds when idle", __FILE__, __LINE__);
+            exclusive.unlock();
+            SrwTrySharedLock shared(&lock);
+            Check(static_cast<bool>(shared), "shared try succeeds when idle", __FILE__, __LINE__);
+        }
+
+        std::atomic<int> inside{0};
+        std::atomic<int> maxInside{0};
+        std::atomic<int> started{0};
+        auto reader = [&]()
+        {
+            SrwSharedLock shared(&lock);
+            const int now = inside.fetch_add(1) + 1;
+            int prev = maxInside.load();
+            while (prev < now && !maxInside.compare_exchange_weak(prev, now))
+            {
+            }
+            started.fetch_add(1);
+            while (started.load() < 2)
+                SwitchToThread();
+            Sleep(10);
+            inside.fetch_sub(1);
+        };
+        std::thread a(reader);
+        std::thread b(reader);
+        a.join();
+        b.join();
+        Check(maxInside.load() >= 2, "shared locks allow concurrent readers", __FILE__, __LINE__);
+    }
+
+    void TestAsyncLoggingCycle()
+    {
+        HYDRAHOOK_ENGINE_CONFIG config;
+        HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+        config.Logging.IsEnabled = TRUE;
+        const HMODULE self = GetModuleHandleA(nullptr);
+        PHYDRAHOOK_ENGINE engine = nullptr;
+        Check(HydraHookEngineCreate(self, &config, &engine) == HYDRAHOOK_ERROR_NONE,
+              "create with logging enabled", __FILE__, __LINE__);
+        if (!engine)
+            return;
+
+        HydraHookIpcStatus status{};
+        Check(WaitForEngineIpc(self, HydraHookIpcStateRunning, &status, 5000),
+              "async logging worker reaches Running", __FILE__, __LINE__);
+        HydraHookEngineLogInfo("async-logging-cycle %d", 1);
+        Check(HydraHookEngineUnhook(engine) == HYDRAHOOK_ERROR_NONE, "unhook enabled logger", __FILE__, __LINE__);
+        Check(HydraHookEngineRehook(engine) == HYDRAHOOK_ERROR_NONE, "rehook enabled logger", __FILE__, __LINE__);
+        Check(WaitForEngineIpc(self, HydraHookIpcStateRunning, &status, 5000),
+              "rehook worker reaches Running", __FILE__, __LINE__);
+        HydraHookEngineLogWarning("async-logging-rehook %d", 2);
+        Check(HydraHookEngineUnhook(engine) == HYDRAHOOK_ERROR_NONE, "unhook after rehook", __FILE__, __LINE__);
+        Check(HydraHookEngineDestroy(self) == HYDRAHOOK_ERROR_NONE, "destroy enabled logger", __FILE__, __LINE__);
+        HookActivityTracker::reset();
+
+        const std::string logPath = HydraHook::Core::Util::get_process_directory() + "HydraHook.log";
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        Check(GetFileAttributesExA(logPath.c_str(), GetFileExInfoStandard, &info) != FALSE,
+              "enabled logging creates a log file", __FILE__, __LINE__);
+        Check(info.nFileSizeLow > 0 || info.nFileSizeHigh > 0, "async logger flushed file contents", __FILE__, __LINE__);
+    }
+
+    void TestOverlayDrawStatsDeferredLog()
+    {
+        hydrahook::samples::OverlayDrawStats stats("unit");
+        for (unsigned i = 0; i < 255; ++i)
+            stats.Record(hydrahook::samples::OverlayDrawResult::Submitted);
+        stats.MaybeLog();
+        stats.Record(hydrahook::samples::OverlayDrawResult::GpuBusy);
+        stats.MaybeLog();
+        stats.MaybeLog();
+    }
+
+    void TestRgbReadbackLutAndFormats()
+    {
+        for (std::size_t i = 0; i < hydrahook::samples::detail::kBinary16Count; ++i)
+        {
+            const auto raw = static_cast<std::uint16_t>(i);
+            Check(hydrahook::samples::detail::LinearHalfToSrgb(raw)
+                      == hydrahook::samples::detail::LinearHalfToSrgbReference(raw),
+                  "fp16 sRGB LUT matches the reference formula", __FILE__, __LINE__);
+            if (g_failures != 0)
+                return;
+        }
+
+        auto checkRgb = [](DXGI_FORMAT format, UINT pixelBytes, const std::uint8_t* source, UINT width, UINT height,
+                           const std::uint8_t* expected)
+        {
+            HYDRAHOOK_D3D12_READBACK_FRAME frame{};
+            frame.Width = width;
+            frame.Height = height;
+            frame.RowPitch = width * pixelBytes;
+            frame.Format = format;
+            std::vector<std::uint8_t> pixels(static_cast<std::size_t>(frame.RowPitch) * height);
+            std::memcpy(pixels.data(), source, pixels.size());
+            frame.Pixels = pixels.data();
+            std::vector<std::uint8_t> rgb;
+            hydrahook::samples::ToRgb8(frame, rgb);
+            frame.Pixels = nullptr;
+            Check(rgb.size() == static_cast<std::size_t>(width) * height * 3, "ToRgb8 reuses the destination size",
+                  __FILE__, __LINE__);
+            Check(std::memcmp(rgb.data(), expected, rgb.size()) == 0, "CopyRgb8 format coverage", __FILE__, __LINE__);
+        };
+
+        const std::uint8_t rgba[]{10, 20, 30, 40, 50, 60, 70, 80};
+        const std::uint8_t rgbaExpected[]{10, 20, 30, 50, 60, 70};
+        checkRgb(DXGI_FORMAT_R8G8B8A8_UNORM, 4, rgba, 2, 1, rgbaExpected);
+
+        const std::uint8_t bgra[]{30, 20, 10, 40, 70, 60, 50, 80};
+        const std::uint8_t bgraExpected[]{10, 20, 30, 50, 60, 70};
+        checkRgb(DXGI_FORMAT_B8G8R8A8_UNORM, 4, bgra, 2, 1, bgraExpected);
+
+        std::uint32_t packed = (1023u) | (512u << 10) | (0u << 20);
+        std::uint8_t rgb10[4]{};
+        std::memcpy(rgb10, &packed, sizeof(packed));
+		const std::uint8_t rgb10Expected[]{255, static_cast<std::uint8_t>((512 * 255 + 511) / 1023), 0};
+        checkRgb(DXGI_FORMAT_R10G10B10A2_UNORM, 4, rgb10, 1, 1, rgb10Expected);
+
+        std::uint16_t half[4]{0x3c00, 0, 0, 0};
+        std::uint8_t halfBytes[8]{};
+        std::memcpy(halfBytes, half, sizeof(half));
+        const std::uint8_t halfExpected[]{hydrahook::samples::detail::LinearHalfToSrgbReference(0x3c00), 0, 0};
+        checkRgb(DXGI_FORMAT_R16G16B16A16_FLOAT, 8, halfBytes, 1, 1, halfExpected);
+    }
+
 int main()
 {
     TestInitHelpers();
+    TestSrwLock();
     Check(HydraHookEngineGetVerifiedD3D12CommandQueue(nullptr) == nullptr,
           "strict D3D12 queue lookup rejects a missing swap chain", __FILE__, __LINE__);
     TestD3D12ResizeQueues();
     TestEngineHandles();
+    TestAsyncLoggingCycle();
+    TestOverlayDrawStatsDeferredLog();
+    TestRgbReadbackLutAndFormats();
     TestHooks();
     TestActivityTracker();
     TestUtilities();

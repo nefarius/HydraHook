@@ -37,7 +37,13 @@ SOFTWARE.
 #pragma once
 
 #include <atomic>
+#include <memory>
 #include <mutex>
+
+namespace spdlog
+{
+	class logger;
+}
 
 #include "EngineIpc.h"
 
@@ -84,7 +90,7 @@ typedef struct _HYDRAHOOK_ENGINE
 {
     HMODULE HostInstance = nullptr;          /**< Host DLL module handle. */
     HMODULE DllModule = nullptr;
-    HYDRAHOOK_D3D_VERSION GameVersion = HydraHookDirect3DVersionUnknown; /**< Detected render API version. */
+    std::atomic<HYDRAHOOK_D3D_VERSION> GameVersion{HydraHookDirect3DVersionUnknown}; /**< Detected render API version. */
     HYDRAHOOK_ENGINE_CONFIG EngineConfig{}; /**< Configuration at creation. */
     HYDRAHOOK_D3D9_EVENT_CALLBACKS EventsD3D9{};   /**< D3D9 callbacks. */
     HYDRAHOOK_D3D10_EVENT_CALLBACKS EventsD3D10{}; /**< D3D10 callbacks. */
@@ -136,6 +142,8 @@ typedef struct _HYDRAHOOK_ENGINE
 template <typename T, typename U>
 inline void StoreRenderPipelinePtr(std::atomic<T*>& slot, U* value)
 {
+    if (slot.load(std::memory_order_relaxed) == value)
+        return;
     slot.store(value, std::memory_order_release);
 }
 
@@ -164,8 +172,8 @@ inline T* LoadRenderPipelinePtr(const std::atomic<T*>& slot)
  */
 struct HookActivityTracker
 {
-    static inline std::atomic<int32_t> s_active{0};
-    static inline std::atomic<bool> s_shutting_down{false};
+    alignas(64) static inline std::atomic<int32_t> s_active{0};
+    alignas(64) static inline std::atomic<bool> s_shutting_down{false};
 
     /**
      * @brief RAII guard placed at the top of every hook lambda.
@@ -186,7 +194,7 @@ struct HookActivityTracker
 
         ~Guard() noexcept
         {
-            s_active.fetch_sub(1, std::memory_order_seq_cst);
+            s_active.fetch_sub(1, std::memory_order_release);
         }
 
         Guard(const Guard&) = delete;
@@ -230,6 +238,15 @@ struct HookActivityTracker
 
 /** @brief Pins the module that contains this engine for the rest of the process. */
 bool HydraHookPinWorkerModule();
+
+/** @brief Swaps the process logger to a HydraHook-owned async pool. Call from the worker, not DllMain. */
+void HydraHookLoggingEnableAsync();
+
+/** @brief Flushes, restores the sync logger, and joins the async pool. Call from the worker, not DllMain. */
+void HydraHookLoggingDisableAsync();
+
+/** @brief Clones the registered HYDRAHOOK logger; replacement cannot drop it during this call. */
+std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel);
 
 /** @brief Tears down the registered engine before explicit unload. Busy failures keep the hook installed. */
 HYDRAHOOK_ERROR HydraHookEngineDestroyBeforeUnload(HMODULE host, bool (*detachFreeLibraryHook)() noexcept);

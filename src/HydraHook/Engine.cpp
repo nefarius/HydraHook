@@ -56,11 +56,14 @@ SOFTWARE.
 #include "Game/Shutdown.h"
 #include "Utils/Global.h"
 #include "Utils/Hook.h"
+#include "Utils/SrwLock.h"
 
 //
 // Logging
 // 
 #include <spdlog/spdlog.h>
+#include <spdlog/async.h>
+#include <spdlog/async_logger.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -68,78 +71,70 @@ SOFTWARE.
 //
 // STL
 // 
-#include <map>
+#include <algorithm>
 #include <cstddef>
-#include <mutex>
+#include <memory>
 #include <new>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 //
 // Keep track of HINSTANCE/HANDLE to engine handle association
 // 
-static std::mutex g_EngineHostInstancesMutex;
-static std::map<HMODULE, PHYDRAHOOK_ENGINE> g_EngineHostInstances;
+static SRWLOCK g_EngineHostInstancesLock = SRWLOCK_INIT;
+static std::vector<std::pair<HMODULE, PHYDRAHOOK_ENGINE>> g_EngineHostInstances;
 static SRWLOCK g_engineDestroyLock = SRWLOCK_INIT;
 
 namespace
 {
-	std::mutex g_hostLoggerMutex;
+	SRWLOCK g_hostLoggerLock = SRWLOCK_INIT;
 	std::shared_ptr<spdlog::logger> g_hostLogger;
 	std::shared_ptr<spdlog::logger> g_installedDefaultLogger;
+	std::shared_ptr<spdlog::logger> g_syncLogger;
+	std::shared_ptr<spdlog::details::thread_pool> g_logThreadPool;
+	std::atomic<bool> g_hostLoggingEnabled{false};
+	std::atomic<int> g_hostLogLevel{static_cast<int>(spdlog::level::off)};
+	std::atomic<bool> g_asyncLoggingActive{false};
 
 	void ResetHostLogger()
 	{
-		std::lock_guard<std::mutex> lock(g_hostLoggerMutex);
+		SrwExclusiveLock lock(&g_hostLoggerLock);
 		g_hostLogger.reset();
 	}
 
 	void RememberInstalledDefaultLogger(const std::shared_ptr<spdlog::logger>& logger)
 	{
-		std::lock_guard<std::mutex> lock(g_hostLoggerMutex);
+		SrwExclusiveLock lock(&g_hostLoggerLock);
 		g_installedDefaultLogger = logger;
 	}
 
 	std::shared_ptr<spdlog::logger> TakeInstalledDefaultLogger()
 	{
-		std::lock_guard<std::mutex> lock(g_hostLoggerMutex);
+		SrwExclusiveLock lock(&g_hostLoggerLock);
 		auto installed = g_installedDefaultLogger;
 		g_installedDefaultLogger.reset();
 		return installed;
 	}
 
-	struct LifecycleGuard
+	PHYDRAHOOK_ENGINE FindHostEngineUnlocked(HMODULE host)
 	{
-		explicit LifecycleGuard(PSRWLOCK lock) : lock_(lock) { AcquireSRWLockExclusive(lock_); }
-		~LifecycleGuard() { ReleaseSRWLockExclusive(lock_); }
-		LifecycleGuard(const LifecycleGuard&) = delete;
-		LifecycleGuard& operator=(const LifecycleGuard&) = delete;
+		for (const auto& kv : g_EngineHostInstances)
+		{
+			if (kv.first == host)
+				return kv.second;
+		}
+		return nullptr;
+	}
 
-	private:
-		PSRWLOCK lock_;
-	};
-
-	struct LifecycleTryGuard
+	void EraseHostEngineUnlocked(HMODULE host)
 	{
-		explicit LifecycleTryGuard(PSRWLOCK lock)
-			: lock_(lock)
-			, owned_(TryAcquireSRWLockExclusive(lock_) != FALSE)
-		{
-		}
-
-		~LifecycleTryGuard()
-		{
-			if (owned_)
-				ReleaseSRWLockExclusive(lock_);
-		}
-
-		explicit operator bool() const { return owned_; }
-		LifecycleTryGuard(const LifecycleTryGuard&) = delete;
-		LifecycleTryGuard& operator=(const LifecycleTryGuard&) = delete;
-
-	private:
-		PSRWLOCK lock_;
-		bool owned_;
-	};
+		g_EngineHostInstances.erase(
+			std::remove_if(g_EngineHostInstances.begin(), g_EngineHostInstances.end(),
+				[host](const auto& kv) { return kv.first == host; }),
+			g_EngineHostInstances.end());
+	}
 
 	HYDRAHOOK_ERROR RetainEngine(const std::shared_ptr<spdlog::logger>& logger, const char* reason)
 	{
@@ -179,11 +174,9 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRA
 		return HYDRAHOOK_ERROR_INVALID_ENGINE_CONFIG;
 
 	{
-		std::lock_guard<std::mutex> lock(g_EngineHostInstancesMutex);
-		if (g_EngineHostInstances.count(HostInstance))
-		{
+		SrwSharedLock lock(&g_EngineHostInstancesLock);
+		if (FindHostEngineUnlocked(HostInstance))
 			return HYDRAHOOK_ERROR_ENGINE_ALREADY_ALLOCATED;
-		}
 	}
 
 	HMODULE hMod;
@@ -285,17 +278,32 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRA
 		}
 	}
 
-#if _DEBUG
-	spdlog::set_level(spdlog::level::debug);
-	logger->flush_on(spdlog::level::debug);
-#else
-	logger->flush_on(spdlog::level::info);
-#endif
-
-	if (config.Logging.IsEnabled)
+	if (!config.Logging.IsEnabled)
 	{
+		logger->set_level(spdlog::level::off);
+		g_hostLoggingEnabled.store(false, std::memory_order_release);
+		g_hostLogLevel.store(static_cast<int>(spdlog::level::off), std::memory_order_release);
+	}
+	else
+	{
+#if _DEBUG
+		spdlog::set_level(spdlog::level::debug);
+		logger->set_level(spdlog::level::debug);
+		logger->flush_on(spdlog::level::debug);
+		g_hostLogLevel.store(static_cast<int>(spdlog::level::debug), std::memory_order_release);
+#else
+		logger->set_level(spdlog::level::info);
+		logger->flush_on(spdlog::level::info);
+		g_hostLogLevel.store(static_cast<int>(spdlog::level::info), std::memory_order_release);
+#endif
+		g_hostLoggingEnabled.store(true, std::memory_order_release);
 		spdlog::set_default_logger(logger);
 		RememberInstalledDefaultLogger(logger);
+	}
+
+	{
+		SrwExclusiveLock lock(&g_hostLoggerLock);
+		g_syncLogger = spdlog::get("HYDRAHOOK");
 	}
 
 	logger = logger->clone("api");
@@ -364,39 +372,33 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRA
 		return HYDRAHOOK_ERROR_CREATE_THREAD_FAILED;
 	}
 
+	HYDRAHOOK_ERROR resumeError = HYDRAHOOK_ERROR_NONE;
 	{
-		std::lock_guard<std::mutex> lock(g_EngineHostInstancesMutex);
-		if (g_EngineHostInstances.count(HostInstance))
+		SrwExclusiveLock lock(&g_EngineHostInstancesLock);
+		if (FindHostEngineUnlocked(HostInstance))
+			resumeError = HYDRAHOOK_ERROR_ENGINE_ALREADY_ALLOCATED;
+		else
 		{
-			// The thread has not executed. Terminating it cannot race the worker.
-			TerminateThread(engine->EngineThread, 0);
-			if (engine->CrashHandlerInstalled)
+			g_EngineHostInstances.emplace_back(HostInstance, engine);
+			if (ResumeThread(engine->EngineThread) == static_cast<DWORD>(-1))
 			{
-				HydraHookCrashHandlerUninstall(engine);
+				EraseHostEngineUnlocked(HostInstance);
+				resumeError = HYDRAHOOK_ERROR_CREATE_THREAD_FAILED;
 			}
-			CloseHandle(engine->EngineCancellationEvent);
-			CloseHandle(engine->EngineThread);
-			HydraHookIpcClose(engine);
-			if (!HydraHookCrashHandlerReferencesEngine(engine))
-				delete engine;
-			return HYDRAHOOK_ERROR_ENGINE_ALREADY_ALLOCATED;
 		}
-		g_EngineHostInstances[HostInstance] = engine;
-		if (ResumeThread(engine->EngineThread) == static_cast<DWORD>(-1))
-		{
-			g_EngineHostInstances.erase(HostInstance);
-			TerminateThread(engine->EngineThread, 0);
-			if (engine->CrashHandlerInstalled)
-			{
-				HydraHookCrashHandlerUninstall(engine);
-			}
-			CloseHandle(engine->EngineCancellationEvent);
-			CloseHandle(engine->EngineThread);
-			HydraHookIpcClose(engine);
-			if (!HydraHookCrashHandlerReferencesEngine(engine))
-				delete engine;
-			return HYDRAHOOK_ERROR_CREATE_THREAD_FAILED;
-		}
+	}
+	if (resumeError != HYDRAHOOK_ERROR_NONE)
+	{
+		// The thread has not executed. Terminating it cannot race the worker.
+		TerminateThread(engine->EngineThread, 0);
+		if (engine->CrashHandlerInstalled)
+			HydraHookCrashHandlerUninstall(engine);
+		CloseHandle(engine->EngineCancellationEvent);
+		CloseHandle(engine->EngineThread);
+		HydraHookIpcClose(engine);
+		if (!HydraHookCrashHandlerReferencesEngine(engine))
+			delete engine;
+		return resumeError;
 	}
 
 	logger->info("Main thread created successfully");
@@ -416,23 +418,18 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	{
 		return explicitUnload ? HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE : RetainEngine(logger, reason);
 	};
-	LifecycleTryGuard destroy(&g_engineDestroyLock);
+	SrwTryExclusiveLock destroy(&g_engineDestroyLock);
 	if (!destroy)
 		return incomplete(nullptr, "Engine kept alive; another destroy is running");
 
 	PHYDRAHOOK_ENGINE engine = nullptr;
 	{
-		std::unique_lock<std::mutex> lock(g_EngineHostInstancesMutex, std::try_to_lock);
-		if (!lock.owns_lock())
-		{
+		SrwTryExclusiveLock lock(&g_EngineHostInstancesLock);
+		if (!lock)
 			return incomplete(nullptr, "Engine kept alive; host map lock is busy");
-		}
-		const auto it = g_EngineHostInstances.find(HostInstance);
-		if (it == g_EngineHostInstances.end())
-		{
+		engine = FindHostEngineUnlocked(HostInstance);
+		if (!engine)
 			return HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE;
-		}
-		engine = it->second;
 	}
 
 	auto base = spdlog::get("HYDRAHOOK");
@@ -441,7 +438,7 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	{
 		// Unhook holds this lock for its worker wait. Blocking here would wait
 		// under the loader lock, so a busy lock keeps the engine allocated.
-		LifecycleTryGuard lifecycle(&engine->LifecycleLock);
+		SrwTryExclusiveLock lifecycle(&engine->LifecycleLock);
 		if (!lifecycle)
 			return incomplete(logger, "Engine kept alive; lifecycle lock is busy");
 		if (explicitUnload)
@@ -460,7 +457,7 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	// cleanup flag is not enough, because Unhook sets it before the worker exits.
 	// Rehook closes and replaces EngineThread under this lock, so the read stays inside it.
 	{
-		LifecycleTryGuard lifecycle(&engine->LifecycleLock);
+		SrwTryExclusiveLock lifecycle(&engine->LifecycleLock);
 		if (!lifecycle)
 			return incomplete(logger, "Engine kept alive; lifecycle lock is busy");
 
@@ -483,7 +480,7 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	{
 		// A rehook callback takes this lock while it replaces the worker. Trying
 		// again here, after the exited-worker check, catches that replacement.
-		LifecycleTryGuard lifecycle(&engine->LifecycleLock);
+		SrwTryExclusiveLock lifecycle(&engine->LifecycleLock);
 		if (!lifecycle)
 			return incomplete(logger, "Engine kept alive; lifecycle lock is busy");
 
@@ -497,15 +494,13 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 
 	bool lastEngine = false;
 	{
-		std::unique_lock<std::mutex> lock(g_EngineHostInstancesMutex, std::try_to_lock);
-		if (!lock.owns_lock())
-		{
+		SrwTryExclusiveLock lock(&g_EngineHostInstancesLock);
+		if (!lock)
 			return incomplete(logger, "Engine kept alive; host map lock is busy");
-		}
 		// No remaining contention checks can abort after the eject hook is removed.
 		if (explicitUnload && !detachFreeLibraryHook())
 			return HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE;
-		g_EngineHostInstances.erase(HostInstance);
+		EraseHostEngineUnlocked(HostInstance);
 		lastEngine = g_EngineHostInstances.empty();
 	}
 	g_hookDestructorDetachSuppressed = false;
@@ -562,6 +557,8 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 				std::make_shared<spdlog::sinks::null_sink_mt>()));
 		}
 		spdlog::drop("HYDRAHOOK");
+		g_hostLoggingEnabled.store(false, std::memory_order_release);
+		g_hostLogLevel.store(static_cast<int>(spdlog::level::off), std::memory_order_release);
 	}
 
 	return HYDRAHOOK_ERROR_NONE;
@@ -579,7 +576,7 @@ HYDRAHOOK_ERROR HydraHookEngineDestroyBeforeUnload(HMODULE host, bool (*detachFr
 
 extern "C" HYDRAHOOK_D3D_VERSION HydraHookEngineGameVersionForTest(PHYDRAHOOK_ENGINE engine)
 {
-	return engine != nullptr ? engine->GameVersion : HydraHookDirect3DVersionUnknown;
+	return engine != nullptr ? engine->GameVersion.load(std::memory_order_acquire) : HydraHookDirect3DVersionUnknown;
 }
 
 extern "C" void HydraHookEngineSetLifecycleLockForTest(PHYDRAHOOK_ENGINE engine, BOOL acquire)
@@ -599,7 +596,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineUnhook(PHYDRAHOOK_ENGINE Engine)
 		return HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE;
 	}
 
-	LifecycleGuard lifecycle(&Engine->LifecycleLock);
+	SrwExclusiveLock lifecycle(&Engine->LifecycleLock);
 
 	if (!Engine->EngineThread)
 	{
@@ -659,7 +656,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineRehook(PHYDRAHOOK_ENGINE Engine)
 		return HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE;
 	}
 
-	LifecycleGuard lifecycle(&Engine->LifecycleLock);
+	SrwExclusiveLock lifecycle(&Engine->LifecycleLock);
 	HydraHookIpcDisarmRehookWait(Engine);
 	// Destroy sets this flag under the same lock. Do not start a worker after that.
 	if (Engine->RehookDisabled.load(std::memory_order_acquire))
@@ -814,7 +811,7 @@ HYDRAHOOK_API PHYDRAHOOK_ENGINE HydraHookEngineGetHandleFromD3D9Device(LPDIRECT3
 		return nullptr;
 	}
 
-	std::lock_guard<std::mutex> lock(g_EngineHostInstancesMutex);
+	SrwSharedLock lock(&g_EngineHostInstancesLock);
 	for (const auto& kv : g_EngineHostInstances)
 	{
 		const auto& engine = kv.second;
@@ -828,9 +825,7 @@ HYDRAHOOK_API PHYDRAHOOK_ENGINE HydraHookEngineGetHandleFromD3D9Device(LPDIRECT3
 	// Several devices can present concurrently and only one is tracked. This module normally
 	// hosts one engine, which then is the only candidate.
 	if (Device != nullptr && g_EngineHostInstances.size() == 1)
-	{
-		return g_EngineHostInstances.begin()->second;
-	}
+		return g_EngineHostInstances.front().second;
 
 	return nullptr;
 }
@@ -842,7 +837,7 @@ HYDRAHOOK_API PHYDRAHOOK_ENGINE HydraHookEngineGetHandleFromD3D9ExDevice(LPDIREC
 		return nullptr;
 	}
 
-	std::lock_guard<std::mutex> lock(g_EngineHostInstancesMutex);
+	SrwSharedLock lock(&g_EngineHostInstancesLock);
 	for (const auto& kv : g_EngineHostInstances)
 	{
 		const auto& engine = kv.second;
@@ -856,9 +851,7 @@ HYDRAHOOK_API PHYDRAHOOK_ENGINE HydraHookEngineGetHandleFromD3D9ExDevice(LPDIREC
 	// Several devices can present concurrently and only one is tracked. This module normally
 	// hosts one engine, which then is the only candidate.
 	if (Device != nullptr && g_EngineHostInstances.size() == 1)
-	{
-		return g_EngineHostInstances.begin()->second;
-	}
+		return g_EngineHostInstances.front().second;
 
 	return nullptr;
 }
@@ -882,7 +875,7 @@ HYDRAHOOK_API PHYDRAHOOK_ENGINE HydraHookEngineGetHandleFromD3D10SwapChain(IDXGI
 	if (SwapChain == nullptr)
 		return nullptr;
 
-	std::lock_guard<std::mutex> lock(g_EngineHostInstancesMutex);
+	SrwSharedLock lock(&g_EngineHostInstancesLock);
 	for (const auto& kv : g_EngineHostInstances)
 	{
 		const auto& engine = kv.second;
@@ -896,9 +889,7 @@ HYDRAHOOK_API PHYDRAHOOK_ENGINE HydraHookEngineGetHandleFromD3D10SwapChain(IDXGI
 	// A game can own several swap chains and only the latest presented one is tracked. This
 	// module normally hosts one engine, which then is the only candidate.
 	if (g_EngineHostInstances.size() == 1)
-	{
-		return g_EngineHostInstances.begin()->second;
-	}
+		return g_EngineHostInstances.front().second;
 
 	return nullptr;
 }
@@ -966,6 +957,113 @@ HYDRAHOOK_API VOID HydraHookEngineSetARCEventCallbacks(PHYDRAHOOK_ENGINE Engine,
 
 #endif
 
+void HydraHookLoggingEnableAsync()
+{
+	if (!g_hostLoggingEnabled.load(std::memory_order_acquire))
+		return;
+
+	SrwExclusiveLock lock(&g_hostLoggerLock);
+	if (g_asyncLoggingActive.load(std::memory_order_acquire))
+		return;
+
+	auto sync = spdlog::get("HYDRAHOOK");
+	if (!sync || std::dynamic_pointer_cast<spdlog::async_logger>(sync))
+		return;
+
+	try
+	{
+		auto pool = std::make_shared<spdlog::details::thread_pool>(4096, 1);
+		auto asyncLogger = std::make_shared<spdlog::async_logger>(
+			"HYDRAHOOK",
+			sync->sinks().begin(),
+			sync->sinks().end(),
+			pool,
+			spdlog::async_overflow_policy::overrun_oldest);
+		asyncLogger->set_level(sync->level());
+#if _DEBUG
+		asyncLogger->flush_on(spdlog::level::debug);
+#else
+		asyncLogger->flush_on(spdlog::level::info);
+#endif
+		const bool wasDefault = spdlog::default_logger() == sync;
+		spdlog::drop("HYDRAHOOK");
+		spdlog::register_logger(asyncLogger);
+		if (wasDefault)
+		{
+			spdlog::set_default_logger(asyncLogger);
+			g_installedDefaultLogger = asyncLogger;
+		}
+
+		g_syncLogger = sync;
+		g_logThreadPool = std::move(pool);
+		g_hostLogger.reset();
+		g_asyncLoggingActive.store(true, std::memory_order_release);
+	}
+	catch (const std::exception&)
+	{
+		try
+		{
+			if (!spdlog::get("HYDRAHOOK"))
+				spdlog::register_logger(sync);
+		}
+		catch (const std::exception&)
+		{
+		}
+	}
+}
+
+void HydraHookLoggingDisableAsync()
+{
+	std::shared_ptr<spdlog::logger> asyncLogger;
+	std::shared_ptr<spdlog::logger> sync;
+	std::shared_ptr<spdlog::details::thread_pool> pool;
+	{
+		SrwExclusiveLock lock(&g_hostLoggerLock);
+		if (!g_asyncLoggingActive.load(std::memory_order_acquire))
+			return;
+		asyncLogger = spdlog::get("HYDRAHOOK");
+		sync = g_syncLogger;
+		g_syncLogger.reset();
+		pool = std::move(g_logThreadPool);
+		g_hostLogger.reset();
+		g_asyncLoggingActive.store(false, std::memory_order_release);
+	}
+
+	if (asyncLogger)
+		asyncLogger->flush();
+
+	if (sync)
+	{
+		SrwExclusiveLock lock(&g_hostLoggerLock);
+		const bool wasDefault = asyncLogger && spdlog::default_logger() == asyncLogger;
+		spdlog::drop("HYDRAHOOK");
+		try
+		{
+			spdlog::register_logger(sync);
+			if (wasDefault)
+			{
+				spdlog::set_default_logger(sync);
+				g_installedDefaultLogger = sync;
+			}
+		}
+		catch (const std::exception&)
+		{
+		}
+		g_hostLogger.reset();
+	}
+
+	pool.reset();
+}
+
+std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel)
+{
+	SrwSharedLock lock(&g_hostLoggerLock);
+	auto base = spdlog::get("HYDRAHOOK");
+	if (!base)
+		return nullptr;
+	return channel ? base->clone(channel) : base;
+}
+
 /**
  * @brief Returns a cached host-scoped logger clone for the process-wide "HYDRAHOOK" logger.
  *
@@ -976,26 +1074,27 @@ HYDRAHOOK_API VOID HydraHookEngineSetARCEventCallbacks(PHYDRAHOOK_ENGINE Engine,
  */
 static std::shared_ptr<spdlog::logger> GetHostLogger()
 {
-	std::lock_guard<std::mutex> lock(g_hostLoggerMutex);
+	{
+		SrwSharedLock lock(&g_hostLoggerLock);
+		if (g_hostLogger)
+			return g_hostLogger;
+	}
+
+	SrwExclusiveLock lock(&g_hostLoggerLock);
 	if (g_hostLogger)
-	{
 		return g_hostLogger;
-	}
 	auto base = spdlog::get("HYDRAHOOK");
-	if (base)
-	{
-		g_hostLogger = base->clone("host");
-		return g_hostLogger;
-	}
-	return nullptr;
+	if (!base)
+		return nullptr;
+	g_hostLogger = base->clone("host");
+	return g_hostLogger;
 }
 
 /**
  * @brief Format a printf-style message and emit it to the host logger at the specified level.
  *
- * Formats the provided `Format` string with `args` into a temporary buffer and logs the result
- * via the host-scoped logger if one exists and is enabled for `level`. If no logger is available
- * or the level is disabled, the function returns without side effects.
+ * Formats the provided `Format` string with `args` into a stack buffer when it fits, then logs
+ * through the host-scoped logger. Disabled logging returns before taking a lock or formatting.
  *
  * @param level Log severity level to use when emitting the message.
  * @param Format printf-style format string describing the message.
@@ -1003,18 +1102,28 @@ static std::shared_ptr<spdlog::logger> GetHostLogger()
  */
 static void HydraHookEngineLogImpl(spdlog::level::level_enum level, LPCSTR Format, va_list args)
 {
-	auto logger = GetHostLogger();
-	if (!logger || !logger->should_log(level) || !Format)
-	{
+	if (!g_hostLoggingEnabled.load(std::memory_order_relaxed))
 		return;
-	}
+	if (static_cast<int>(level) < g_hostLogLevel.load(std::memory_order_relaxed))
+		return;
+	if (!Format)
+		return;
 
-	va_list measure;
-	va_copy(measure, args);
-	const int needed = vsnprintf(nullptr, 0, Format, measure);
-	va_end(measure);
+	auto logger = GetHostLogger();
+	if (!logger || !logger->should_log(level))
+		return;
+
+	char stack[512];
+	va_list copy;
+	va_copy(copy, args);
+	const int needed = vsnprintf(stack, sizeof(stack), Format, copy);
+	va_end(copy);
 	if (needed < 0)
+		return;
+
+	if (static_cast<size_t>(needed) < sizeof(stack))
 	{
+		logger->log(level, std::string_view(stack, static_cast<size_t>(needed)));
 		return;
 	}
 

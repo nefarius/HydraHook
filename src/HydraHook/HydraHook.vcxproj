@@ -412,6 +412,7 @@
     <ClInclude Include="Game\Game.h" />
     <ClInclude Include="Game\Shutdown.h" />
     <ClInclude Include="Utils\Global.h" />
+    <ClInclude Include="Utils\SrwLock.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="Utils\Hook.h" />
     <ClInclude Include="Game\Hook\Window.h" />

@@ -64,15 +64,17 @@ using namespace HydraHook::Core::Exceptions;
 // Internal
 // 
 #include "Engine.h"
+#include "Utils/SrwLock.h"
 
 //
 // STL
 // 
-#include <mutex>
 #include <memory>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 //
 // Logging
@@ -80,56 +82,70 @@ using namespace HydraHook::Core::Exceptions;
 #include <spdlog/spdlog.h>
 
 #ifndef HYDRAHOOK_NO_D3D12
-static std::mutex g_d3d12QueueMapMutex;
+static SRWLOCK g_d3d12QueueMapLock = SRWLOCK_INIT;
 static std::unordered_map<IDXGISwapChain*, ID3D12CommandQueue*> g_d3d12SwapChainToQueue;
 /// Runtime capture: device -> queue (for mid-process injection when CreateSwapChain already ran)
 static std::unordered_map<ID3D12Device*, ID3D12CommandQueue*> g_d3d12DeviceToQueue;
-/// Suppresses D3D12 factory queue capture only on the worker thread while running temporary vtable probes.
-static thread_local bool g_suppressD3D12QueueCapture = false;
+static std::atomic<ID3D12CommandQueue*> g_lastObservedDirectQueue{nullptr};
+
+enum class DxgiModuleStatus : std::uint32_t
+{
+	Unknown = 0,
+	Unsupported = 1,
+	Supported = 2
+};
+static std::atomic<std::uint32_t> g_dxgiModuleStatus{static_cast<std::uint32_t>(DxgiModuleStatus::Unknown)};
+static std::atomic<const BYTE*> g_dxgiModuleImage{nullptr};
+
+static void ResetDxgiModuleCache() noexcept
+{
+	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unknown), std::memory_order_relaxed);
+	g_dxgiModuleImage.store(nullptr, std::memory_order_relaxed);
+}
 
 static void RecordD3D12SwapChainQueue(IDXGISwapChain* chain, ID3D12CommandQueue* queue)
 {
-	std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
-	if (const auto it = g_d3d12SwapChainToQueue.find(chain); it != g_d3d12SwapChainToQueue.end())
+	ID3D12CommandQueue* displaced = nullptr;
 	{
-		it->second->Release();
-		g_d3d12SwapChainToQueue.erase(it);
+		SrwExclusiveLock lock(&g_d3d12QueueMapLock);
+		if (const auto it = g_d3d12SwapChainToQueue.find(chain); it != g_d3d12SwapChainToQueue.end())
+		{
+			displaced = it->second;
+			g_d3d12SwapChainToQueue.erase(it);
+		}
+		if (queue)
+		{
+			g_d3d12SwapChainToQueue.emplace(chain, queue);
+			queue->AddRef();
+		}
 	}
-	if (queue)
-	{
-		g_d3d12SwapChainToQueue.emplace(chain, queue);
-		queue->AddRef();
-	}
+	if (displaced)
+		displaced->Release();
 }
-
-struct ScopedSuppressD3D12QueueCapture
-{
-	bool previous;
-	ScopedSuppressD3D12QueueCapture() : previous(g_suppressD3D12QueueCapture)
-	{
-		g_suppressD3D12QueueCapture = true;
-	}
-	~ScopedSuppressD3D12QueueCapture()
-	{
-		g_suppressD3D12QueueCapture = previous;
-	}
-};
 
 static void D3D12_ReleaseQueueMaps()
 {
-	std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
-	for (auto& kv : g_d3d12SwapChainToQueue)
+	std::vector<ID3D12CommandQueue*> queues;
 	{
-		if (kv.second)
-			kv.second->Release();
+		SrwExclusiveLock lock(&g_d3d12QueueMapLock);
+		queues.reserve(g_d3d12SwapChainToQueue.size() + g_d3d12DeviceToQueue.size());
+		for (auto& kv : g_d3d12SwapChainToQueue)
+		{
+			if (kv.second)
+				queues.push_back(kv.second);
+		}
+		g_d3d12SwapChainToQueue.clear();
+		for (auto& kv : g_d3d12DeviceToQueue)
+		{
+			if (kv.second)
+				queues.push_back(kv.second);
+		}
+		g_d3d12DeviceToQueue.clear();
+		g_lastObservedDirectQueue.store(nullptr, std::memory_order_release);
 	}
-	g_d3d12SwapChainToQueue.clear();
-	for (auto& kv : g_d3d12DeviceToQueue)
-	{
-		if (kv.second)
-			kv.second->Release();
-	}
-	g_d3d12DeviceToQueue.clear();
+	for (auto* queue : queues)
+		queue->Release();
+	ResetDxgiModuleCache();
 }
 #endif
 
@@ -169,6 +185,36 @@ static struct HookAnnouncements
 	}
 } g_announce;
 
+static std::shared_ptr<spdlog::logger> g_logGame;
+static std::shared_ptr<spdlog::logger> g_logD3D9;
+static std::shared_ptr<spdlog::logger> g_logD3D10;
+static std::shared_ptr<spdlog::logger> g_logD3D11;
+static std::shared_ptr<spdlog::logger> g_logD3D12;
+static std::shared_ptr<spdlog::logger> g_logArc;
+
+static void BindChannelLoggers()
+{
+	auto base = spdlog::get("HYDRAHOOK");
+	if (!base)
+		return;
+	g_logGame = base->clone("game");
+	g_logD3D9 = base->clone("d3d9");
+	g_logD3D10 = base->clone("d3d10");
+	g_logD3D11 = base->clone("d3d11");
+	g_logD3D12 = base->clone("d3d12");
+	g_logArc = base->clone("arc");
+}
+
+static void ClearChannelLoggers()
+{
+	g_logGame.reset();
+	g_logD3D9.reset();
+	g_logD3D10.reset();
+	g_logD3D11.reset();
+	g_logD3D12.reset();
+	g_logArc.reset();
+}
+
 /// True when this swap chain was created for TDevice and that API is enabled.
 template <typename TDevice>
 bool DispatchSwapChainDevice(IDXGISwapChain* chain, BOOL enabled)
@@ -182,6 +228,69 @@ bool DispatchSwapChainDevice(IDXGISwapChain* chain, BOOL enabled)
 
 	device->Release();
 	return true;
+}
+
+enum class DxgiRuntime
+{
+	None,
+	D3D10,
+	D3D11,
+	D3D12
+};
+
+DxgiRuntime DetectDxgiRuntime(IDXGISwapChain* chain)
+{
+	if (!chain || !engine)
+		return DxgiRuntime::None;
+
+	const auto version = engine->GameVersion.load(std::memory_order_acquire);
+	auto probe = [&](HYDRAHOOK_D3D_VERSION candidate) -> DxgiRuntime
+	{
+		switch (candidate)
+		{
+#ifndef HYDRAHOOK_NO_D3D12
+		case HydraHookDirect3DVersion12:
+			if (DispatchSwapChainDevice<ID3D12Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D12))
+				return DxgiRuntime::D3D12;
+			break;
+#endif
+#ifndef HYDRAHOOK_NO_D3D11
+		case HydraHookDirect3DVersion11:
+			if (DispatchSwapChainDevice<ID3D11Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D11))
+				return DxgiRuntime::D3D11;
+			break;
+#endif
+#ifndef HYDRAHOOK_NO_D3D10
+		case HydraHookDirect3DVersion10:
+			if (DispatchSwapChainDevice<ID3D10Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D10))
+				return DxgiRuntime::D3D10;
+			break;
+#endif
+		default:
+			break;
+		}
+		return DxgiRuntime::None;
+	};
+
+	if (version != HydraHookDirect3DVersionUnknown)
+	{
+		if (const auto hit = probe(version); hit != DxgiRuntime::None)
+			return hit;
+	}
+
+	static constexpr HYDRAHOOK_D3D_VERSION kOrder[] = {
+		HydraHookDirect3DVersion12,
+		HydraHookDirect3DVersion11,
+		HydraHookDirect3DVersion10
+	};
+	for (const auto candidate : kOrder)
+	{
+		if (candidate == version)
+			continue;
+		if (const auto hit = probe(candidate); hit != DxgiRuntime::None)
+			return hit;
+	}
+	return DxgiRuntime::None;
 }
 
 std::uint32_t IpcShutdownOrigin(ShutdownOrigin origin)
@@ -211,7 +320,7 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	const std::uint32_t ipcOrigin = IpcShutdownOrigin(origin);
 	engine->LastShutdownOrigin.store(ipcOrigin, std::memory_order_release);
 	HydraHookIpcPublish(engine, HydraHookIpcStateShuttingDown, ipcOrigin,
-	                    static_cast<std::uint32_t>(engine->GameVersion), 0);
+	                    static_cast<std::uint32_t>(engine->GameVersion.load(std::memory_order_acquire)), 0);
 
 	auto logChannel = "shutdown";
 	auto logMessage = "Performing pre-DLL-detach clean-up tasks";
@@ -238,8 +347,9 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		break;
 	}
 
-	auto logger = spdlog::get("HYDRAHOOK")->clone(logChannel);
-	logger->info(logMessage);
+	auto logger = HydraHookCloneRegisteredLogger(logChannel);
+	if (logger)
+		logger->info(logMessage);
 
 	if (origin == ShutdownOrigin::ExitProcessHook)
 	{
@@ -277,7 +387,7 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	}
 
 	const auto ret = SetEvent(engine->EngineCancellationEvent);
-	if (!ret)
+	if (!ret && logger)
 	{
 		logger->error("SetEvent failed: {}", GetLastError());
 	}
@@ -292,29 +402,35 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	switch (result)
 	{
 	case WAIT_ABANDONED:
-		logger->error("Unknown state, host process might crash");
+		if (logger)
+			logger->error("Unknown state, host process might crash");
 		break;
 	case WAIT_OBJECT_0:
-		logger->info("Thread shutdown complete");
+		if (logger)
+			logger->info("Thread shutdown complete");
 		break;
 	case WAIT_TIMEOUT:
 		if (origin == ShutdownOrigin::ManualUnhook)
 		{
 			// Never terminate on a manual unhook: the caller keeps the engine and can retry
-			logger->error("Thread hasn't finished clean-up within expected time, unhook incomplete");
+			if (logger)
+				logger->error("Thread hasn't finished clean-up within expected time, unhook incomplete");
 		}
 		else if (origin == ShutdownOrigin::FreeLibraryHook)
 		{
-			logger->error("Thread hasn't finished clean-up within expected time, unload incomplete");
+			if (logger)
+				logger->error("Thread hasn't finished clean-up within expected time, unload incomplete");
 		}
 		else if (origin != ShutdownOrigin::DllMainProcessDetach)
 		{
 			TerminateThread(engine->EngineThread, 0);
-			logger->error("Thread hasn't finished clean-up within expected time, terminating");
+			if (logger)
+				logger->error("Thread hasn't finished clean-up within expected time, terminating");
 		}
 		break;
 	case WAIT_FAILED:
-		logger->error("Unknown error, host process might crash");
+		if (logger)
+			logger->error("Unknown error, host process might crash");
 		break;
 	default:
 		if (origin != ShutdownOrigin::DllMainProcessDetach && origin != ShutdownOrigin::ManualUnhook
@@ -322,16 +438,24 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		{
 			TerminateThread(engine->EngineThread, 0);
 		}
-		logger->error("Unexpected return value");
+		if (logger)
+			logger->error("Unexpected return value");
 		break;
 	}
 }
 
 DWORD WINAPI HydraHookMainThread(LPVOID Params)
 {
-	auto logger = spdlog::get("HYDRAHOOK")->clone("game");
 	engine = reinterpret_cast<PHYDRAHOOK_ENGINE>(Params);
 	g_announce.reset_all();
+#ifndef HYDRAHOOK_NO_D3D12
+	ResetDxgiModuleCache();
+#endif
+	HydraHookLoggingEnableAsync();
+	BindChannelLoggers();
+	auto logger = g_logGame;
+	if (!logger)
+		logger = spdlog::get("HYDRAHOOK");
 	const auto& config = engine->EngineConfig;
 
 	if (config.CrashHandler.IsEnabled)
@@ -512,7 +636,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					                   StoreRenderPipelinePtr(engine->RenderPipeline.pD3D9Device, dev); // Keep the lookup current for further devices.
 					                   g_announce.present9.call([&pDev = dev]()
 					                   {
-						                   spdlog::get("HYDRAHOOK")->clone("d3d9")->info(
+						                   if (g_logD3D9) g_logD3D9->info(
 							                   "++ IDirect3DDevice9Ex::Present called");
 
 						                   StoreRenderPipelinePtr(engine->RenderPipeline.pD3D9Device, pDev);
@@ -546,7 +670,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				                 {
 					                 g_announce.reset9.call([]()
 					                 {
-						                 spdlog::get("HYDRAHOOK")->clone("d3d9")->info(
+						                 if (g_logD3D9) g_logD3D9->info(
 							                 "++ IDirect3DDevice9Ex::Reset called");
 					                 });
 
@@ -575,7 +699,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				                    {
 					                    g_announce.endScene9.call([]()
 					                    {
-						                    spdlog::get("HYDRAHOOK")->clone("d3d9")->info(
+						                    if (g_logD3D9) g_logD3D9->info(
 							                    "++ IDirect3DDevice9Ex::EndScene called");
 					                    });
 
@@ -610,7 +734,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					                     StoreRenderPipelinePtr(engine->RenderPipeline.pD3D9ExDevice, dev); // Keep the lookup current for further devices.
 					                     g_announce.present9.call([&pDev = dev]()
 					                     {
-						                     spdlog::get("HYDRAHOOK")->clone("d3d9")->info(
+						                     if (g_logD3D9) g_logD3D9->info(
 							                     "++ IDirect3DDevice9Ex::PresentEx called");
 
 						                     StoreRenderPipelinePtr(engine->RenderPipeline.pD3D9ExDevice, pDev);
@@ -648,7 +772,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				                   {
 					                   g_announce.reset9Ex.call([]()
 					                   {
-						                   spdlog::get("HYDRAHOOK")->clone("d3d9")->info(
+						                   if (g_logD3D9) g_logD3D9->info(
 							                   "++ IDirect3DDevice9Ex::ResetEx called");
 					                   });
 
@@ -910,23 +1034,30 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			                                {
 				                                HookActivityTracker::Guard guard;
 
-				                                if (guard.invoke && pQueue
+				                                if (guard.invoke && pQueue && !g_suppressD3D12QueueCapture
+					                                && pQueue != g_lastObservedDirectQueue.load(std::memory_order_acquire)
 					                                && pQueue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT)
 				                                {
 					                                ID3D12Device* pDevice = nullptr;
 					                                if (SUCCEEDED(pQueue->GetDevice(IID_PPV_ARGS(&pDevice))) &&
 						                                pDevice)
 					                                {
-						                                std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
-						                                auto it = g_d3d12DeviceToQueue.find(pDevice);
-						                                if (it == g_d3d12DeviceToQueue.end() || it->second != pQueue)
+						                                ID3D12CommandQueue* displaced = nullptr;
 						                                {
-							                                if (it != g_d3d12DeviceToQueue.end() && it->second)
-								                                it->second->Release();
-							                                pQueue->AddRef();
-							                                g_d3d12DeviceToQueue[pDevice] = pQueue;
+							                                SrwExclusiveLock lock(&g_d3d12QueueMapLock);
+							                                auto it = g_d3d12DeviceToQueue.find(pDevice);
+							                                if (it == g_d3d12DeviceToQueue.end() || it->second != pQueue)
+							                                {
+								                                if (it != g_d3d12DeviceToQueue.end() && it->second)
+									                                displaced = it->second;
+								                                pQueue->AddRef();
+								                                g_d3d12DeviceToQueue[pDevice] = pQueue;
+							                                }
+							                                g_lastObservedDirectQueue.store(pQueue, std::memory_order_release);
 						                                }
 						                                pDevice->Release();
+						                                if (displaced)
+							                                displaced->Release();
 					                                }
 				                                }
 				                                executeCommandLists12Hook.call_orig(
@@ -962,14 +1093,16 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				                           if (!guard.invoke)
 					                           return swapChainPresentHook.call_orig(chain, SyncInterval, Flags);
 
+				                           const auto runtime = DetectDxgiRuntime(chain);
+
 #ifndef HYDRAHOOK_NO_D3D12
-				                           if (DispatchSwapChainDevice<ID3D12Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D12))
+				                           if (runtime == DxgiRuntime::D3D12)
 							{
 							{
 
 						                           g_announce.present12.call([&pChain = chain]()
 						                           {
-							                           spdlog::get("HYDRAHOOK")->clone("d3d12")->info(
+							                           if (g_logD3D12) g_logD3D12->info(
 								                           "++ IDXGISwapChain::Present called");
 
 							                           StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, pChain);
@@ -1000,13 +1133,13 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D11
-				                           if (DispatchSwapChainDevice<ID3D11Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D11))
+				                           if (runtime == DxgiRuntime::D3D11)
 							{
 							{
 
 						                           g_announce.present11.call([&pChain = chain]()
 						                           {
-							                           spdlog::get("HYDRAHOOK")->clone("d3d11")->info(
+							                           if (g_logD3D11) g_logD3D11->info(
 								                           "++ IDXGISwapChain::Present called");
 
 							                           StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, pChain);
@@ -1049,7 +1182,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D10
-				                           if (DispatchSwapChainDevice<ID3D10Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D10))
+				                           if (runtime == DxgiRuntime::D3D10)
 							{
 							{
 
@@ -1057,7 +1190,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 						                           StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, chain);
 						                           g_announce.present10.call([&pChain = chain]()
 						                           {
-							                           spdlog::get("HYDRAHOOK")->clone("d3d10")->info(
+							                           if (g_logD3D10) g_logD3D10->info(
 								                           "++ IDXGISwapChain::Present called");
 
 							                           StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, pChain);
@@ -1112,7 +1245,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                g_announce.resizeTarget12.call([]()
 						                                {
-							                                spdlog::get("HYDRAHOOK")->clone("d3d12")->info(
+							                                if (g_logD3D12) g_logD3D12->info(
 								                                "++ IDXGISwapChain::ResizeTarget called");
 						                                });
 
@@ -1147,7 +1280,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                g_announce.resizeTarget11.call([]()
 						                                {
-							                                spdlog::get("HYDRAHOOK")->clone("d3d11")->info(
+							                                if (g_logD3D11) g_logD3D11->info(
 								                                "++ IDXGISwapChain::ResizeTarget called");
 						                                });
 
@@ -1190,7 +1323,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                g_announce.resizeTarget10.call([]()
 						                                {
-							                                spdlog::get("HYDRAHOOK")->clone("d3d10")->info(
+							                                if (g_logD3D10) g_logD3D10->info(
 								                                "++ IDXGISwapChain::ResizeTarget called");
 						                                });
 
@@ -1247,7 +1380,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                 g_announce.resizeBuffers12.call([]()
 						                                 {
-							                                 spdlog::get("HYDRAHOOK")->clone("d3d12")->info(
+							                                 if (g_logD3D12) g_logD3D12->info(
 								                                 "++ IDXGISwapChain::ResizeBuffers called");
 						                                 });
 
@@ -1291,7 +1424,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                 g_announce.resizeBuffers11.call([]()
 						                                 {
-							                                 spdlog::get("HYDRAHOOK")->clone("d3d11")->info(
+							                                 if (g_logD3D11) g_logD3D11->info(
 								                                 "++ IDXGISwapChain::ResizeBuffers called");
 						                                 });
 
@@ -1329,7 +1462,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                 g_announce.resizeBuffers10.call([]()
 						                                 {
-							                                 spdlog::get("HYDRAHOOK")->clone("d3d10")->info(
+							                                 if (g_logD3D10) g_logD3D10->info(
 								                                 "++ IDXGISwapChain::ResizeBuffers called");
 						                                 });
 
@@ -1379,14 +1512,16 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					                            return swapChainPresent1Hook.call_orig(
 						                            chain, SyncInterval, PresentFlags, pPresentParameters);
 
+				                            const auto runtime = DetectDxgiRuntime(chain);
+
 #ifndef HYDRAHOOK_NO_D3D12
-				                            if (DispatchSwapChainDevice<ID3D12Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D12))
+				                            if (runtime == DxgiRuntime::D3D12)
 							{
 							{
 
 						                            g_announce.present12.call([&pChain = chain]()
 						                            {
-							                            spdlog::get("HYDRAHOOK")->clone("d3d12")->info(
+							                            if (g_logD3D12) g_logD3D12->info(
 								                            "++ IDXGISwapChain1::Present1 called (D3D12)");
 
 							                            StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, pChain);
@@ -1420,13 +1555,13 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D11
-				                            if (DispatchSwapChainDevice<ID3D11Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D11))
+				                            if (runtime == DxgiRuntime::D3D11)
 							{
 							{
 
 						                            g_announce.present11.call([&pChain = chain]()
 						                            {
-							                            spdlog::get("HYDRAHOOK")->clone("d3d11")->info(
+							                            if (g_logD3D11) g_logD3D11->info(
 								                            "++ IDXGISwapChain1::Present1 called (D3D11)");
 
 							                            StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, pChain);
@@ -1460,7 +1595,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D10
-				                            if (DispatchSwapChainDevice<ID3D10Device>(chain, engine->EngineConfig.Direct3D.HookDirect3D10))
+				                            if (runtime == DxgiRuntime::D3D10)
 							{
 							{
 
@@ -1468,7 +1603,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 						                            StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, chain);
 						                            g_announce.present10.call([&pChain = chain]()
 						                            {
-							                            spdlog::get("HYDRAHOOK")->clone("d3d10")->info(
+							                            if (g_logD3D10) g_logD3D10->info(
 								                            "++ IDXGISwapChain1::Present1 called (D3D10)");
 
 							                            StoreRenderPipelinePtr(engine->RenderPipeline.pSwapChain, pChain);
@@ -1534,7 +1669,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                  g_announce.resizeBuffers1D3D12.call([]()
 						                                  {
-							                                  spdlog::get("HYDRAHOOK")->clone("d3d12")->info(
+							                                  if (g_logD3D12) g_logD3D12->info(
 								                                  "++ IDXGISwapChain3::ResizeBuffers1 called (D3D12)");
 						                                  });
 
@@ -1587,7 +1722,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                  g_announce.resizeBuffers1D3D11.call([]()
 						                                  {
-							                                  spdlog::get("HYDRAHOOK")->clone("d3d11")->info(
+							                                  if (g_logD3D11) g_logD3D11->info(
 								                                  "++ IDXGISwapChain3::ResizeBuffers1 called (D3D11)");
 						                                  });
 
@@ -1625,7 +1760,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 						                                  g_announce.resizeBuffers1D3D10.call([]()
 						                                  {
-							                                  spdlog::get("HYDRAHOOK")->clone("d3d10")->info(
+							                                  if (g_logD3D10) g_logD3D10->info(
 								                                  "++ IDXGISwapChain3::ResizeBuffers1 called (D3D10)");
 						                                  });
 
@@ -1684,7 +1819,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				                       {
 					                       g_announce.arcGetBuffer.call([&pClient = client]()
 					                       {
-						                       spdlog::get("HYDRAHOOK")->clone("arc")->info(
+						                       if (g_logArc) g_logArc->info(
 							                       "++ IAudioRenderClient::GetBuffer called");
 
 						                       engine->CoreAudio.pARC = pClient;
@@ -1725,7 +1860,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				                           {
 					                           g_announce.arcReleaseBuffer.call([]()
 					                           {
-						                           spdlog::get("HYDRAHOOK")->clone("arc")->info(
+						                           if (g_logArc) g_logArc->info(
 							                           "++ IAudioRenderClient::ReleaseBuffer called");
 					                           });
 
@@ -1878,6 +2013,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	{
 		logger->info("All in-flight hook callbacks drained");
 		engine->DrainIncomplete.store(false, std::memory_order_release);
+		ClearChannelLoggers();
 
 		ZeroMemory(&engine->EventsD3D9, sizeof(engine->EventsD3D9));
 		ZeroMemory(&engine->EventsD3D10, sizeof(engine->EventsD3D10));
@@ -1917,8 +2053,11 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		ipcFlags |= HydraHookIpcFlagRehookSupported;
 	if ((ipcFlags & HydraHookIpcFlagRehookSupported) != 0)
 		HydraHookIpcArmRehookWait(engine);
-	HydraHookIpcPublish(engine, HydraHookIpcStateStopped, ipcOrigin, static_cast<std::uint32_t>(engine->GameVersion),
+	HydraHookIpcPublish(engine, HydraHookIpcStateStopped, ipcOrigin,
+	                    static_cast<std::uint32_t>(engine->GameVersion.load(std::memory_order_acquire)),
 	                    ipcFlags);
+
+	HydraHookLoggingDisableAsync();
 
 	if (engine->FreeLibraryHookActive.load(std::memory_order_acquire)
 		|| engine->SkipDllUnloadOnExit.load(std::memory_order_acquire))
@@ -1952,6 +2091,12 @@ ID3D12CommandQueue* GetUniformD3D12PresentQueue(UINT bufferCount, IUnknown* cons
 #if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
 static const BYTE* GetSupportedDXGIModule() noexcept
 {
+	const auto status = static_cast<DxgiModuleStatus>(g_dxgiModuleStatus.load(std::memory_order_acquire));
+	if (status == DxgiModuleStatus::Supported)
+		return g_dxgiModuleImage.load(std::memory_order_acquire);
+	if (status == DxgiModuleStatus::Unsupported)
+		return nullptr;
+
 	// RSDS, dxgi.pdb GUID 5772469f-b293-d6ca-f3c5-c6e237984b9f, age 1.
 	// This is the x64 DXGI build 26100.9818 used to verify the private ABI.
 	constexpr BYTE codeView[] = {
@@ -1968,13 +2113,19 @@ static const BYTE* GetSupportedDXGIModule() noexcept
 	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
 	if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
 		nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG)
+	{
+		g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
 		return nullptr;
+	}
 
 	const DWORD imageSize = nt->OptionalHeader.SizeOfImage;
 	const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
 	if (!directory.VirtualAddress || directory.VirtualAddress >= imageSize ||
 		directory.Size > imageSize - directory.VirtualAddress)
+	{
+		g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
 		return nullptr;
+	}
 
 	const auto* entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(image + directory.VirtualAddress);
 	for (size_t i = 0; i < directory.Size / sizeof(*entries); ++i)
@@ -1984,8 +2135,13 @@ static const BYTE* GetSupportedDXGIModule() noexcept
 			entry.AddressOfRawData && entry.AddressOfRawData < imageSize &&
 			sizeof(codeView) <= imageSize - entry.AddressOfRawData &&
 			std::memcmp(image + entry.AddressOfRawData, codeView, sizeof(codeView)) == 0)
+		{
+			g_dxgiModuleImage.store(image, std::memory_order_release);
+			g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Supported), std::memory_order_release);
 			return image;
+		}
 	}
+	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
 	return nullptr;
 }
 
@@ -2033,7 +2189,7 @@ ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain,
 
 	// 1. Exact association from swap-chain creation or a successful ResizeBuffers1.
 	{
-		std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
+		SrwSharedLock lock(&g_d3d12QueueMapLock);
 		const auto it = g_d3d12SwapChainToQueue.find(pSwapChain);
 		if (it != g_d3d12SwapChainToQueue.end() && it->second)
 		{
@@ -2052,7 +2208,7 @@ ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain,
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	if (SUCCEEDED(pSwapChain->GetDevice(IID_PPV_ARGS(&device))) && device)
 	{
-		std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
+		SrwSharedLock lock(&g_d3d12QueueMapLock);
 		const auto devIt = g_d3d12DeviceToQueue.find(device.Get());
 		if (devIt != g_d3d12DeviceToQueue.end() && devIt->second)
 		{

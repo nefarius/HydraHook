@@ -5,8 +5,8 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <chrono>
-#include <thread>
 #include <utility>
 
 namespace hydrahook::samples
@@ -18,6 +18,41 @@ namespace hydrahook::samples
 	public:
 		static constexpr UINT Count = 4;
 
+		D3D12OverlayFrames() = default;
+		D3D12OverlayFrames(const D3D12OverlayFrames&) = delete;
+		D3D12OverlayFrames& operator=(const D3D12OverlayFrames&) = delete;
+
+		D3D12OverlayFrames(D3D12OverlayFrames&& other) noexcept
+		{
+			*this = std::move(other);
+		}
+
+		D3D12OverlayFrames& operator=(D3D12OverlayFrames&& other) noexcept
+		{
+			if (this == &other)
+				return *this;
+			CloseEvent();
+			device_ = std::move(other.device_);
+			queue_ = std::move(other.queue_);
+			fence_ = std::move(other.fence_);
+			targets_ = std::move(other.targets_);
+			slots_ = std::move(other.slots_);
+			next_ = other.next_;
+			submitted_ = other.submitted_;
+			pendingSignal_ = other.pendingSignal_;
+			fenceEvent_ = other.fenceEvent_;
+			other.fenceEvent_ = nullptr;
+			other.next_ = 0;
+			other.submitted_ = 0;
+			other.pendingSignal_ = false;
+			return *this;
+		}
+
+		~D3D12OverlayFrames()
+		{
+			CloseEvent();
+		}
+
 		bool Initialize(ID3D12Device* device, ID3D12CommandQueue* queue)
 		{
 			device_ = device;
@@ -26,6 +61,9 @@ namespace hydrahook::samples
 				D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
 			if (FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&targets_))) ||
 				FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))))
+				return false;
+			fenceEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+			if (!fenceEvent_)
 				return false;
 			auto target = targets_->GetCPUDescriptorHandleForHeapStart();
 			for (auto& slot : slots_)
@@ -43,7 +81,7 @@ namespace hydrahook::samples
 			D3D12_CPU_DESCRIPTOR_HANDLE& target)
 		{
 			const auto completed = fence_->GetCompletedValue();
-			if (completed == UINT64_MAX || FAILED(device_->GetDeviceRemovedReason()))
+			if (completed == UINT64_MAX)
 				return OverlayDrawResult::GraphicsError;
 			if (pendingSignal_ && !Signal())
 				return OverlayDrawResult::SignalFailed;
@@ -91,17 +129,32 @@ namespace hydrahook::samples
 
 		bool Wait(std::chrono::milliseconds timeout)
 		{
+			if (RetireCompleted())
+				return true;
+			if (pendingSignal_ && !Signal())
+				return RetireCompleted();
+			if (timeout.count() <= 0)
+				return RetireCompleted();
+			if (!fence_ || !fenceEvent_)
+				return false;
 			const auto deadline = std::chrono::steady_clock::now() + timeout;
-			do
+			for (;;)
 			{
+				if (FAILED(fence_->SetEventOnCompletion(submitted_, fenceEvent_)))
+					return RetireCompleted();
 				if (RetireCompleted())
 					return true;
-				if (pendingSignal_ && !Signal())
+				const auto now = std::chrono::steady_clock::now();
+				if (now >= deadline)
 					return RetireCompleted();
-				if (std::chrono::steady_clock::now() >= deadline)
-					return false;
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			} while (true);
+				auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+				if (remainingMs <= 0)
+					remainingMs = 1;
+				const DWORD ms = remainingMs > MAXDWORD ? INFINITE : static_cast<DWORD>(remainingMs);
+				WaitForSingleObject(fenceEvent_, ms);
+				if (RetireCompleted())
+					return true;
+			}
 		}
 
 	private:
@@ -130,6 +183,15 @@ namespace hydrahook::samples
 			return !pendingSignal_;
 		}
 
+		void CloseEvent()
+		{
+			if (fenceEvent_)
+			{
+				CloseHandle(fenceEvent_);
+				fenceEvent_ = nullptr;
+			}
+		}
+
 		Microsoft::WRL::ComPtr<ID3D12Device> device_;
 		Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
 		Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
@@ -138,5 +200,6 @@ namespace hydrahook::samples
 		UINT next_ = 0;
 		UINT64 submitted_ = 0;
 		bool pendingSignal_ = false;
+		HANDLE fenceEvent_ = nullptr;
 	};
 }

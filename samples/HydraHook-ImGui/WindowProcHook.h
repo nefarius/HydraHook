@@ -106,7 +106,7 @@ public:
 				{
 					if (!it->second.retired && !it->second.passthrough)
 						return true;
-					if (it->second.passthrough || it->second.inFlight != 0)
+					if (it->second.passthrough || it->second.inFlight.load(std::memory_order_acquire) != 0)
 						error = "WindowProcHook: hook rejected while a previous hook is still winding down";
 					else
 						existing = &it->second;
@@ -141,9 +141,8 @@ public:
 							// the window procedure has not changed.
 							if (inserted)
 							{
-								Entry entry;
-								entry.original = reinterpret_cast<WNDPROC>(current);
-								windows_.emplace(hWnd, entry);
+								windows_.try_emplace(hWnd);
+								windows_.find(hWnd)->second.original = reinterpret_cast<WNDPROC>(current);
 							}
 							else
 							{
@@ -157,7 +156,7 @@ public:
 							auto placed = windows_.find(hWnd);
 							if (prev == 0 && ::GetLastError() != 0)
 							{
-								if (inserted && placed != windows_.end() && placed->second.inFlight == 0)
+								if (inserted && placed != windows_.end() && placed->second.inFlight.load(std::memory_order_acquire) == 0)
 									windows_.erase(placed);
 								else if (placed != windows_.end())
 								{
@@ -294,7 +293,7 @@ private:
 	struct Entry
 	{
 		WNDPROC original = nullptr;
-		uint32_t inFlight = 0;
+		std::atomic<uint32_t> inFlight{0};
 		bool passthrough = false;
 		bool retired = false;
 	};
@@ -356,18 +355,12 @@ private:
 	// Decrements the per-window in-flight counter on every exit, including when logging throws.
 	struct DispatchExit
 	{
-		WindowProcHook& self;
-		HWND hwnd;
-		bool inFlight = false;
+		Entry* entry = nullptr;
 
 		~DispatchExit()
 		{
-			if (!inFlight)
-				return;
-			std::lock_guard<std::recursive_mutex> lock(self.mutex_);
-			const auto it = self.windows_.find(hwnd);
-			if (it != self.windows_.end() && it->second.inFlight > 0)
-				--it->second.inFlight;
+			if (entry)
+				entry->inFlight.fetch_sub(1, std::memory_order_acq_rel);
 		}
 	};
 
@@ -450,7 +443,7 @@ private:
 		WindowProcHook& self = Instance();
 		if (const BeforeDispatch gate = self.beforeDispatch_.load(std::memory_order_acquire))
 			gate(msg);
-		DispatchExit exit{ self, hWnd };
+		DispatchExit exit;
 		HandlerGuard handlerGuard(self.inHandler_);
 
 		WNDPROC original = nullptr;
@@ -466,8 +459,8 @@ private:
 			{
 				found = true;
 				original = it->second.original;
-				++it->second.inFlight;
-				exit.inFlight = true;
+				it->second.inFlight.fetch_add(1, std::memory_order_acq_rel);
+				exit.entry = &it->second;
 				const bool destroy = msg == WM_DESTROY || msg == WM_NCDESTROY;
 				if (!destroy && self.dispatchEnabled_ && !it->second.passthrough && !it->second.retired)
 				{

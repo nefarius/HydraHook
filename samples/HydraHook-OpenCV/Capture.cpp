@@ -226,6 +226,7 @@ static void WorkerThreadProc(OpenCVContext* ctx)
 
 	while (ctx->workerRunning)
 	{
+		ctx->d3d12.draws.MaybeLog();
 		auto& d = ctx->d3d12;
 		if (d.overlayOutstanding.load(std::memory_order_relaxed))
 		{

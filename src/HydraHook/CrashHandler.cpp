@@ -243,7 +243,13 @@ static void WriteCrashDump(EXCEPTION_POINTERS* exInfo, const char* trigger)
 	const CrashConfigSnapshot* snap = s_snapshot.load(std::memory_order_seq_cst);
 
 	auto logger = spdlog::get("HYDRAHOOK");
-	std::shared_ptr<spdlog::logger> crashLog = logger ? logger->clone("crash") : nullptr;
+	std::shared_ptr<spdlog::logger> crashLog;
+	if (logger)
+	{
+		crashLog = std::make_shared<spdlog::logger>("crash", logger->sinks().begin(), logger->sinks().end());
+		crashLog->set_level(logger->level());
+		crashLog->flush_on(spdlog::level::critical);
+	}
 
 	const DWORD exCode = exInfo && exInfo->ExceptionRecord
 		? exInfo->ExceptionRecord->ExceptionCode : 0;
