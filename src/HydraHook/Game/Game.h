@@ -47,9 +47,10 @@ struct ID3D12CommandQueue;
  * device map filled by the ExecuteCommandLists hook.
  *
  * @param pSwapChain The swap chain to query. May be null.
+ * @param requireRecordedQueue Only accept the queue supplied at swap-chain creation.
  * @return The command queue with AddRef, or nullptr if it is not captured or @p pSwapChain is null.
  */
-ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain);
+ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireRecordedQueue = false);
 
 /**
  * @brief Main hook worker thread; probes and hooks render and audio APIs.

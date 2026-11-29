@@ -23,3 +23,7 @@ bin\x64\HydraHookD3D12CaptureTests.exe
 ```
 
 For live integration, confirm the presentation queue association in Gothic before enabling capture. The present queue is known directly in the synthetic host. HydraHook's fallback for attaching after swap-chain creation currently tracks the most recently seen direct queue on the device. Overlay integration also needs to quiesce both callbacks and drain the capture before resize or unhook.
+
+## In-process diagnostic probe
+
+The x64 `HydraHook-D3D12CaptureProbe.dll` test artifact attaches through HydraHook's D3D12 callbacks and writes a single `HydraHook-capture-<pid>.ppm` beside the DLL. The probe selects the foreground swap chain belonging to the process and requires a queue returned by the swap chain or recorded at its creation. A late attachment may have to wait for recreation. The probe's worker initializes and drains the capture and writes the CPU-owned frame. The pre-present callback submits only the copy. Inspect the PPM with `HydraHook-LocksmithLab --image`.

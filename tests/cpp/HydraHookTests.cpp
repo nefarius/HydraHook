@@ -11,6 +11,7 @@
 #include "Engine.h"
 #include "EngineIpc.h"
 #include "Exceptions.hpp"
+#include "Game/Game.h"
 #include "Utils/Global.h"
 #include "Utils/Hook.h"
 #include "FpsConfig.h"
@@ -1754,6 +1755,8 @@ namespace
 int main()
 {
     TestInitHelpers();
+    Check(GetD3D12CommandQueueForSwapChain(nullptr, true) == nullptr,
+          "strict D3D12 queue lookup rejects a missing swap chain", __FILE__, __LINE__);
     TestEngineHandles();
     TestHooks();
     TestActivityTracker();

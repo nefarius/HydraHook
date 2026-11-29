@@ -1884,7 +1884,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	}
 }
 
-ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain)
+ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireRecordedQueue)
 {
 #ifndef HYDRAHOOK_NO_D3D12
 	if (!pSwapChain)
@@ -1898,6 +1898,8 @@ ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain)
 		it->second->AddRef();
 		return it->second;
 	}
+	if (requireRecordedQueue)
+		return nullptr;
 	// 2. Mid-process injection: captured from ExecuteCommandLists at runtime
 	ID3D12Device* pDevice = nullptr;
 	if (SUCCEEDED(pSwapChain->GetDevice(IID_PPV_ARGS(&pDevice))) && pDevice)

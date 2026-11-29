@@ -208,6 +208,7 @@ HYDRAHOOK_API VOID HydraHookEngineSetD3D12EventCallbacks(
 /**
  * @brief Returns the D3D12 command queue for a swap chain (for overlay rendering).
  * Supports mid-process injection: the queue is captured at runtime via ExecuteCommandLists.
+ * The mid-process fallback is device-scoped and does not establish swap-chain ownership.
  * @param[in] pSwapChain The swap chain (e.g. from Present callback).
  * @return The command queue with AddRef, or NULL if not yet captured. Caller must Release.
  */
