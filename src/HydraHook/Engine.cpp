@@ -164,6 +164,12 @@ bool HydraHookPinWorkerModule()
 HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
                                                     PHYDRAHOOK_ENGINE* Engine)
 {
+	return HydraHookEngineCreateInternal(HostInstance, EngineConfig, Engine, true);
+}
+
+HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
+                                            PHYDRAHOOK_ENGINE* Engine, bool monitorThreadQuit)
+{
 	if (!EngineConfig)
 	{
 		return HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE;
@@ -196,6 +202,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRA
 	engine->DllModule = hMod;
 	HookActivityTracker::reset();
 	CopyMemory(&engine->EngineConfig, EngineConfig, sizeof(HYDRAHOOK_ENGINE_CONFIG));
+	engine->MonitorThreadQuit = monitorThreadQuit;
 
 	//
 	// Set up logging: disabled config uses a null sink. Otherwise try the process

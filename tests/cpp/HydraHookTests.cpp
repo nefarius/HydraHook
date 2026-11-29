@@ -1603,6 +1603,30 @@ namespace
         return false;
     }
 
+    void TestThreadQuitOptOut()
+    {
+        HYDRAHOOK_ENGINE_CONFIG config;
+        HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+        config.Logging.IsEnabled = FALSE;
+        const HMODULE self = GetModuleHandleW(nullptr);
+        PHYDRAHOOK_ENGINE engine = nullptr;
+        Check(HydraHookEngineCreateInternal(self, &config, &engine, false) == HYDRAHOOK_ERROR_NONE,
+              "engine starts with thread quit monitoring disabled", __FILE__, __LINE__);
+        if (!engine)
+            return;
+
+        HydraHookIpcStatus status{};
+        Check(WaitForEngineIpc(self, HydraHookIpcStateRunning, &status, 5000),
+              "opted-out engine publishes Running", __FILE__, __LINE__);
+        PostQuitMessage(0);
+        MSG message{};
+        Check(PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) != FALSE && message.message == WM_QUIT,
+              "thread quit message is still delivered", __FILE__, __LINE__);
+        Check(!engine->ShutdownCleanupDone.load(), "thread quit does not stop the opted-out engine", __FILE__, __LINE__);
+        Check(HydraHookEngineUnhook(engine) == HYDRAHOOK_ERROR_NONE, "opted-out engine unhooks", __FILE__, __LINE__);
+        Check(HydraHookEngineDestroy(self) == HYDRAHOOK_ERROR_NONE, "opted-out engine destroys", __FILE__, __LINE__);
+    }
+
     void TestEngineIpcLifecycle()
     {
         HYDRAHOOK_ENGINE_CONFIG config;
@@ -1773,6 +1797,7 @@ int main()
     TestResettableOnce();
     TestHookReapply();
     TestUnhookRehookHandles();
+    TestThreadQuitOptOut();
     TestEngineIpcLifecycle();
 
     if (g_failures != 0)

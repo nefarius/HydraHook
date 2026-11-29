@@ -3,6 +3,7 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
+#include "Engine.h"
 #include "Game/Game.h"
 #include "../../samples/common/D3D12FrameCapture.h"
 
@@ -17,6 +18,8 @@
 #include <string>
 
 #pragma comment(linker, "/EXPORT:DetourFinishHelperProcess,@1,NONAME")
+// Make D3D12 available to the engine worker before the game's first DXGI call.
+#pragma comment(linker, "/INCLUDE:__imp_D3D12CreateDevice")
 
 namespace
 {
@@ -319,7 +322,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreate(instance, &config, nullptr);
+		(void)HydraHookEngineCreateInternal(instance, &config, nullptr, false);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{
