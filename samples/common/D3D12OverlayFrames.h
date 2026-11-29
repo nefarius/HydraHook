@@ -135,25 +135,27 @@ namespace hydrahook::samples
 				return RetireCompleted();
 			if (timeout.count() <= 0)
 				return RetireCompleted();
-		if (!fence_ || !fenceEvent_)
-			return false;
-		const auto deadline = std::chrono::steady_clock::now() + timeout;
-		for (;;)
-		{
-			if (FAILED(fence_->SetEventOnCompletion(submitted_, fenceEvent_)))
-				return RetireCompleted();
-			if (RetireCompleted())
-				return true;
-			const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-				deadline - std::chrono::steady_clock::now());
-			if (remaining.count() <= 0)
-				return RetireCompleted();
-			const DWORD ms = remaining.count() > MAXDWORD ? INFINITE : static_cast<DWORD>(remaining.count());
-			WaitForSingleObject(fenceEvent_, ms);
-			if (RetireCompleted())
-				return true;
+			if (!fence_ || !fenceEvent_)
+				return false;
+			const auto deadline = std::chrono::steady_clock::now() + timeout;
+			for (;;)
+			{
+				if (FAILED(fence_->SetEventOnCompletion(submitted_, fenceEvent_)))
+					return RetireCompleted();
+				if (RetireCompleted())
+					return true;
+				const auto now = std::chrono::steady_clock::now();
+				if (now >= deadline)
+					return RetireCompleted();
+				auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+				if (remainingMs <= 0)
+					remainingMs = 1;
+				const DWORD ms = remainingMs > MAXDWORD ? INFINITE : static_cast<DWORD>(remainingMs);
+				WaitForSingleObject(fenceEvent_, ms);
+				if (RetireCompleted())
+					return true;
+			}
 		}
-	}
 
 	private:
 		struct Slot
