@@ -58,9 +58,14 @@ namespace
 		Clock::time_point releaseAt{};
 		std::uint64_t generation = 0;
 		bool initialized = false;
+		bool readbackLogged = false;
 		IDXGISwapChain* resizeChain = nullptr;
 		bool drainingResize = false;
+		bool drainingQueue = false;
 		bool missingQueueLogged = false;
+		bool allowRuntimeQueue = false;
+		bool usingRuntimeQueue = false;
+		bool runtimeQueueChanged = false;
 		bool failed = false;
 	};
 
@@ -101,12 +106,14 @@ namespace
 		s.keyCount = 0;
 		s.focused = false;
 		s.initialized = false;
+		s.readbackLogged = false;
 		const bool clearedOverlay = s.overlay.Close(timeout);
 		const bool clearedCapture = SUCCEEDED(s.capture.Close(timeout));
 		if (!clearedOverlay || !clearedCapture)
 			return false;
 		s.chain.Reset();
 		s.queue.Reset();
+		s.usingRuntimeQueue = false;
 		return true;
 	}
 
@@ -212,7 +219,8 @@ namespace
 			const auto length = GetModuleFileNameW(module, path, MAX_PATH);
 			if (length == 0 || length >= MAX_PATH)
 				throw std::runtime_error("could not resolve the profile path");
-			const auto profile = std::filesystem::path(path).parent_path() / L"Locksmith-profile.txt";
+			const auto directory = std::filesystem::path(path).parent_path();
+			const auto profile = directory / L"Locksmith-profile.txt";
 			std::optional<locksmith::Guidance> guidance;
 			if (std::filesystem::exists(profile))
 			{
@@ -222,6 +230,11 @@ namespace
 				guidance.emplace(locksmith::ReadPuzzle(input));
 			}
 			locksmith::Learner learner;
+			const bool allowRuntimeQueue = std::filesystem::exists(directory / L"Locksmith-allow-runtime-queue.txt");
+			{
+				std::lock_guard lock(gate);
+				s->allowRuntimeQueue = allowRuntimeQueue;
+			}
 			HydraHookEngineLogInfo(guidance ? "Locksmith profile loaded" : "Locksmith learning move effects");
 
 			std::uint64_t lastGeneration = 0;
@@ -249,7 +262,9 @@ namespace
 						ReleaseKey(*s);
 					if (s->drainingResize)
 						s->drainingResize = !CloseGraphics(*s, 0ms);
-					if (!s->failed && !s->resizeChain && s->chain)
+					if (s->drainingQueue)
+						s->drainingQueue = !CloseGraphics(*s, 0ms);
+					if (!s->failed && !s->resizeChain && !s->drainingQueue && s->chain)
 					{
 						if (!s->initialized)
 						{
@@ -354,6 +369,12 @@ namespace
 					std::lock_guard lock(gate);
 					if (generation == s->generation && !s->failed)
 					{
+						if (!s->readbackLogged)
+						{
+							s->readbackLogged = true;
+							HydraHookEngineLogInfo("Locksmith read back %ux%u DXGI format %u (%s queue)", frame.width, frame.height,
+								static_cast<unsigned>(frame.format), s->usingRuntimeQueue ? "runtime compatibility" : "verified presentation");
+						}
 						if (!stop.stop_requested() && (s->automatic.Active() || s->autoRequest))
 							AdvanceAuto(*s, reading, view, frame.timestamp);
 						if (view && view->learned != s->effectCount)
@@ -394,7 +415,7 @@ namespace
 		if (flags & DXGI_PRESENT_TEST)
 			return;
 		std::unique_lock lock(gate, std::try_to_lock);
-		if (!lock.owns_lock() || !session || session->resizeChain || session->failed)
+		if (!lock.owns_lock() || !session || session->resizeChain || session->drainingQueue || session->failed)
 			return;
 		auto& s = *session;
 		if (!s.chain)
@@ -407,6 +428,13 @@ namespace
 			ComPtr<ID3D12CommandQueue> queue;
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&queue))))
 				queue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+			if (!queue && s.allowRuntimeQueue && !s.runtimeQueueChanged)
+			{
+				queue.Attach(HydraHookEngineGetD3D12CommandQueue(chain));
+				s.usingRuntimeQueue = queue != nullptr;
+				if (s.usingRuntimeQueue)
+					HydraHookEngineLogInfo("Locksmith is using the unverified runtime queue compatibility option");
+			}
 			if (!queue && !s.missingQueueLogged)
 			{
 				HydraHookEngineLogInfo("Locksmith needs a verified presentation queue; load at startup or wait for swap-chain recreation");
@@ -422,6 +450,31 @@ namespace
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
 			return;
+		if (s.usingRuntimeQueue)
+		{
+			ComPtr<ID3D12CommandQueue> observed;
+			observed.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+			if (observed.Get() == s.queue.Get())
+			{
+				s.usingRuntimeQueue = false;
+				HydraHookEngineLogInfo("Locksmith verified its presentation queue");
+			}
+			else
+			{
+				if (!observed)
+					observed.Attach(HydraHookEngineGetD3D12CommandQueue(chain));
+				if (observed.Get() != s.queue.Get())
+				{
+					StopAuto(s);
+					s.view.reset();
+					s.runtimeQueueChanged = true;
+					s.drainingQueue = true;
+					++s.generation;
+					HydraHookEngineLogInfo("Locksmith stopped compatibility capture after the observed queue changed");
+					return;
+				}
+			}
+		}
 		SampleKeys(s);
 		const auto hr = s.capture.TryCapture();
 		if (FAILED(hr))

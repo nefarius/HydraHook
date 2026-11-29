@@ -30,10 +30,12 @@ Press **Ctrl+Shift+F8** while a lock hint is visible to start auto mode. It send
 
 After reloading a save in the same Gothic session, reopen the same lock and press **Ctrl+Shift+F7** to resume auto mode with the previous model. Use F7 only for the same lock because nearby locks can share a plate count. The last model stays in memory while the DLL is loaded. When learning resumes after a break, it prefers untried probes and uses previously failed directions only when it has no untried route available.
 
-Inject `HydraHook-Locksmith.dll` at runtime when Gothic will create or reassign its swap chain's presentation queue while the DLL is attached. Capture starts only when DXGI supplies the queue directly or HydraHook records an exact association. When Gothic is already running with no verified association, start the game with the launcher from the same directory as the DLL.
+Inject `HydraHook-Locksmith.dll` at runtime when Gothic will create or reassign its swap chain's presentation queue while the DLL is attached. By default, capture starts only when DXGI supplies the queue directly or HydraHook records an exact association. To guarantee access to swap-chain creation, start the game with the launcher from the same directory as the DLL.
 
 ```powershell
 .\HydraHook-LaunchCaptureProbe.exe --locksmith 'C:\path\to\G1R-Win64-Shipping.exe'
 ```
+
+For a running Gothic session where the exact queue is unavailable, create an empty `Locksmith-allow-runtime-queue.txt` beside the DLL before injecting. This opts into the device's last observed direct queue. It is a compatibility path because a queue on the same device may not own presentation. The overlay stops submitting on that path if the observed queue changes. The first readback log identifies the path it used.
 
 During resize, the sample pauses submissions and tries to drain the GPU. A timeout defers the current call with `DXGI_ERROR_WAS_STILL_DRAWING`, and the worker retries cleanup so the game's next resize call can proceed. During ejection, `PreUnhook` stops the worker and attempts both graphics drains. If either cannot confirm completion, it retains the session and its resources. The normal `FreeLibrary` path may still unload the DLL.
