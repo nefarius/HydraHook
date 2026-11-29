@@ -570,7 +570,7 @@ HYDRAHOOK_API void HydraHookD3D12ReadbackReleaseFrame(HYDRAHOOK_D3D12_READBACK_F
 	if (Frame->Pixels)
 	{
 		const std::size_t bytes = static_cast<std::size_t>(Frame->RowPitch) * Frame->Height;
-		ReleasePixelBuffer(Frame->Pixels, bytes);
+		ReleasePixelBuffer(const_cast<BYTE*>(Frame->Pixels), bytes);
 	}
 	*Frame = {};
 }
