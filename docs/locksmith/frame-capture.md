@@ -11,7 +11,7 @@
 
 `TryCapture` and `TryReadLatest` return `S_OK` for a submission or a delivered frame, `S_FALSE` when they have no work to report, and a failing HRESULT for errors. With `OnDemand`, `RequestCapture` provides a coalesced one-shot capture. `Periodic` defaults to 200 ms and accepts explicit demand between scheduled captures. `Disabled` pauses new submissions. A busy slot preserves a request for a later callback. A successful close clears outstanding requests. Frame IDs advance across reinitialization of the same utility object. Capture timestamps use the monotonic clock.
 
-The worker honors the D3D12 footprint row pitch and publishes tightly packed rows in native channel order. The supported SDR formats are RGBA8 and BGRA8 UNORM. HDR10 and scRGB are rejected during initialization. Supporting HDR requires identifying the swap chain’s color space and validating any conversion to the vision pipeline’s SDR input. [D3D12 readback footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
+The worker honors the D3D12 footprint row pitch and publishes tightly packed native rows in RGBA8 UNORM, BGRA8 UNORM, RGB10A2 UNORM, or RGBA16 FLOAT. The layout alone does not identify the swap chain’s color space. The diagnostic PPM quantizes RGB10A2 channels directly and treats RGBA16 FLOAT as linear, encoding to sRGB and clipping above SDR white. Accurate HDR conversion for the vision pipeline still requires color-space identification and validation. [D3D12 readback footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
 
 ## Synthetic host
 

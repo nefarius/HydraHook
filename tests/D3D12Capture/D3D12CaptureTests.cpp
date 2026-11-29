@@ -146,19 +146,36 @@ namespace
 
 	void CheckPattern(const CapturedFrame& frame, UINT width, UINT height, DXGI_FORMAT format)
 	{
-		Check(frame.width == width && frame.height == height && frame.rowPitch == width * 4 &&
+		const UINT pixelSize = format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4;
+		Check(frame.width == width && frame.height == height && frame.rowPitch == width * pixelSize &&
 			frame.format == format, "captured dimensions, row pitch and format");
 		Check(frame.pixels.size() == static_cast<std::size_t>(frame.rowPitch) * frame.height, "owned pixel count");
 		const bool bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM;
 		for (UINT y = 0; y < height; ++y)
 		{
 			const bool red = y < height / 2;
-			const std::array expected{std::byte{static_cast<unsigned char>(red != bgra ? 255 : 0)},
-				std::byte{0}, std::byte{static_cast<unsigned char>(red == bgra ? 255 : 0)}, std::byte{255}};
+			std::array<std::byte, 8> expected{};
+			if (format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+			{
+				expected[red ? 1 : 5] = std::byte{0x3c};
+				expected[7] = std::byte{0x3c};
+			}
+			else if (format == DXGI_FORMAT_R10G10B10A2_UNORM)
+			{
+				if (red)
+					expected = {std::byte{0xff}, std::byte{0x03}, std::byte{0}, std::byte{0xc0}};
+				else
+					expected = {std::byte{0}, std::byte{0}, std::byte{0xf0}, std::byte{0xff}};
+			}
+			else
+			{
+				expected[red != bgra ? 0 : 2] = std::byte{255};
+				expected[3] = std::byte{255};
+			}
 			for (UINT x = 0; x < width; ++x)
 			{
-				const auto offset = static_cast<std::size_t>(y) * frame.rowPitch + x * 4;
-				for (std::size_t channel = 0; channel < expected.size(); ++channel)
+				const auto offset = static_cast<std::size_t>(y) * frame.rowPitch + x * pixelSize;
+				for (std::size_t channel = 0; channel < pixelSize; ++channel)
 					Check(frame.pixels[offset + channel] == expected[channel], "pixel channel and row order");
 			}
 		}
@@ -216,10 +233,14 @@ namespace
 
 	void TestResize(Host& host, D3D12FrameCapture& capture)
 	{
-		for (UINT size : {UINT{83}, UINT{91}, UINT{79}})
+		constexpr std::array formats{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
+			DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+		UINT size = 75;
+		for (DXGI_FORMAT format : formats)
 		{
+			size += 4;
 			Require(capture.Close(2s), "close before resize");
-			Require(host.swapChain->ResizeBuffers(0, size, size - 6, DXGI_FORMAT_B8G8R8A8_UNORM, 0), "resize buffers");
+			Require(host.swapChain->ResizeBuffers(0, size, size - 6, format, 0), "resize buffers");
 			Require(capture.Initialize(*host.swapChain.Get(), *host.queue.Get()), "restart capture after resize");
 			capture.SetMode(CaptureMode::Periodic);
 			capture.SetInterval(1h);
@@ -235,7 +256,7 @@ namespace
 			host.FinishGpuWork();
 			CapturedFrame frame;
 			Check(capture.TryReadLatest(frame) == S_OK, "consume after resize");
-			CheckPattern(frame, size, size - 6, DXGI_FORMAT_B8G8R8A8_UNORM);
+			CheckPattern(frame, size, size - 6, format);
 		}
 		Require(capture.Close(2s), "close after repeated resizes");
 		CapturedFrame frame;

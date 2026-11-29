@@ -19,9 +19,19 @@ namespace hydrahook::samples
 	{
 		constexpr UINT64 RemovedFence = UINT64_MAX;
 
-		bool SupportedFormat(DXGI_FORMAT format)
+		UINT PixelSize(DXGI_FORMAT format)
 		{
-			return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM;
+			switch (format)
+			{
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_B8G8R8A8_UNORM:
+			case DXGI_FORMAT_R10G10B10A2_UNORM:
+				return 4;
+			case DXGI_FORMAT_R16G16B16A16_FLOAT:
+				return 8;
+			default:
+				return 0;
+			}
 		}
 	}
 
@@ -98,15 +108,16 @@ namespace hydrahook::samples
 		if (FAILED(hr))
 			return hr;
 		const auto desc = backBuffer->GetDesc();
+		const auto pixelSize = PixelSize(desc.Format);
 		if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
-			desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || !SupportedFormat(desc.Format))
+			desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || pixelSize == 0)
 			return DXGI_ERROR_UNSUPPORTED;
 
 		UINT rows = 0;
 		UINT64 rowBytes = 0;
 		state->device->GetCopyableFootprints(
 			&desc, 0, 1, 0, &state->footprint, &rows, &rowBytes, &state->readbackBytes);
-		if (rows != desc.Height || rowBytes != desc.Width * 4 || rowBytes > (std::numeric_limits<UINT>::max)() ||
+		if (rows != desc.Height || rowBytes != desc.Width * pixelSize || rowBytes > (std::numeric_limits<UINT>::max)() ||
 			state->readbackBytes > (std::numeric_limits<std::size_t>::max)())
 			return E_INVALIDARG;
 		state->rowBytes = static_cast<UINT>(rowBytes);
