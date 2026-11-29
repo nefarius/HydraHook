@@ -224,7 +224,7 @@ namespace locksmith
 		{
 			if (std::chrono::steady_clock::now() >= deadline)
 				return false;
-			std::this_thread::sleep_for(1ms);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 		renderer_.reset();
 		return true;
