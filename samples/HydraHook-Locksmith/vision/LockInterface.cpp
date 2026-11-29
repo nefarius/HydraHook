@@ -27,7 +27,7 @@ namespace locksmith::vision
 		};
 
 		// Fixed pins, plus the projected spacing of the holes along each plate.
-		constexpr std::array Tracks{
+		constexpr std::array SixTracks{
 			PlateTrack{287.6, 108.0, 20.15, 11.10, .11, .15},
 			PlateTrack{259.5, 125.4, 20.10, 11.35, .13, .13},
 			PlateTrack{230.0, 143.1, 19.85, 11.30, .11, .10},
@@ -36,11 +36,18 @@ namespace locksmith::vision
 			PlateTrack{138.8, 198.4, 20.65, 12.30, .15, .18}
 		};
 
-		struct Point
-		{
-			int x;
-			int y;
-		};
+		// Five plates are centered between the corresponding six-plate tracks.
+		constexpr auto FiveTracks = [] {
+			std::array<PlateTrack, 5> tracks{};
+			for (std::size_t i = 0; i < tracks.size(); ++i)
+			{
+				const auto& a = SixTracks[i];
+				const auto& b = SixTracks[i + 1];
+				tracks[i] = {(a.x + b.x) / 2, (a.y + b.y) / 2, (a.stepX + b.stepX) / 2,
+					(a.stepY + b.stepY) / 2, (a.curveX + b.curveX) / 2, (a.curveY + b.curveY) / 2};
+			}
+			return tracks;
+		}();
 
 		Point Project(const PlateTrack& track, double offset)
 		{
@@ -146,15 +153,16 @@ namespace locksmith::vision
 			return best;
 		}
 
-		std::optional<std::size_t> FindSelected(const RgbFrame& frame, const State& positions)
+		std::optional<std::size_t> FindSelected(const RgbFrame& frame, std::span<const PlateTrack> tracks, const State& positions)
 		{
-			std::array<double, Tracks.size()> colors{};
-			for (std::size_t plate = 0; plate < Tracks.size(); ++plate)
+			std::array<double, MaxPlates> storage{};
+			const auto colors = std::span(storage).first(tracks.size());
+			for (std::size_t plate = 0; plate < tracks.size(); ++plate)
 			{
 				std::array<double, Limit * 2> samples{};
 				for (std::size_t sample = 0; sample < samples.size(); ++sample)
 				{
-					const auto point = Project(Tracks[plate], static_cast<double>(sample) + .5 - Limit - positions[plate]);
+					const auto point = Project(tracks[plate], static_cast<double>(sample) + .5 - Limit - positions[plate]);
 					samples[sample] = Mean(frame, {point.x - 1, point.y - 3, 3, 3}, Channel::BlueMinusRed);
 				}
 				std::ranges::sort(samples);
@@ -171,30 +179,51 @@ namespace locksmith::vision
 				return static_cast<std::size_t>(best - colors.begin());
 			return std::nullopt;
 		}
+
+		Reading ReadLayout(const RgbFrame& frame, std::span<const PlateTrack> tracks)
+		{
+			State positions;
+			positions.reserve(tracks.size());
+			std::size_t matched = 0;
+			double confidence = 1;
+			for (const auto& track : tracks)
+			{
+				const auto plate = ReadPlate(frame, track);
+				if (plate.score >= MinGeometryScore && plate.gap >= MinScoreGap)
+					++matched;
+				confidence = std::min(confidence, std::clamp(plate.score / (3 * MaxHoleScore), 0.0, 1.0));
+				positions.push_back(plate.position);
+			}
+			if (matched < 4)
+				return {Status::NoMatch, {}, confidence, {}, {}};
+			if (matched != tracks.size())
+				return {Status::Ambiguous, PlateRegion, confidence, {}, {}};
+			const auto selected = FindSelected(frame, tracks, positions);
+			return {Status::Recognized, PlateRegion, confidence, std::move(positions), selected};
+		}
 	}
 
-	Reading ReadSixPlateDoor(const RgbFrame& frame)
+	Point PinCenter(std::size_t plateCount, std::size_t plate)
+	{
+		if (plateCount == FiveTracks.size() && plate < plateCount)
+			return Project(FiveTracks[plate], 0);
+		if (plateCount == SixTracks.size() && plate < plateCount)
+			return Project(SixTracks[plate], 0);
+		return {};
+	}
+
+	Reading ReadLock(const RgbFrame& frame)
 	{
 		if (frame.width != CalibratedWidth || frame.height != CalibratedHeight || frame.rowPitch < CalibratedWidth * 3 ||
 			frame.rowPitch > frame.pixels.size() / CalibratedHeight)
 			return {Status::UnsupportedFrame, {}, 0, {}, {}};
 
-		State positions;
-		std::size_t matched = 0;
-		double confidence = 1;
-		for (const auto& track : Tracks)
-		{
-			const auto plate = ReadPlate(frame, track);
-			if (plate.score >= MinGeometryScore && plate.gap >= MinScoreGap)
-				++matched;
-			confidence = std::min(confidence, std::clamp(plate.score / (3 * MaxHoleScore), 0.0, 1.0));
-			positions.push_back(plate.position);
-		}
-		if (matched < 4)
-			return {Status::NoMatch, {}, confidence, {}, {}};
-		if (matched != Tracks.size())
-			return {Status::Ambiguous, PlateRegion, confidence, {}, {}};
-		const auto selected = FindSelected(frame, positions);
-		return {Status::Recognized, PlateRegion, confidence, std::move(positions), selected};
+		auto six = ReadLayout(frame, SixTracks);
+		auto five = ReadLayout(frame, FiveTracks);
+		if (six.status == Status::Recognized && five.status == Status::Recognized)
+			return {Status::Ambiguous, PlateRegion, std::max(six.confidence, five.confidence), {}, {}};
+		if (five.status == Status::Recognized || (six.status == Status::NoMatch && five.status == Status::Ambiguous))
+			return five;
+		return six;
 	}
 }

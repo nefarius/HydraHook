@@ -37,6 +37,7 @@ namespace locksmith
 	struct LearningView
 	{
 		std::optional<Hint> hint{};
+		std::size_t plateCount = vision::MaxPlates;
 		std::size_t learned = 0;
 		bool settling = false;
 
@@ -68,14 +69,15 @@ namespace locksmith
 		void ObserveEffect(const Sample& after, Time time);
 		void Plan(const State& state, std::stop_token stop);
 
-		std::array<std::optional<Action>, 12> actions_;
-		std::array<std::set<State>, 12> blocked_;
+		std::array<std::optional<Action>, vision::MaxPlates * 2> actions_;
+		std::array<std::set<State>, vision::MaxPlates * 2> blocked_;
 		std::optional<Sample> previous_;
 		std::optional<Sample> stable_;
 		std::optional<Probe> probe_;
 		State plannedFrom_;
 		std::optional<ActionId> next_;
 		std::size_t remaining_ = 0;
+		std::size_t plateCount_ = 0;
 		unsigned missing_ = 0;
 	};
 }

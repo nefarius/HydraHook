@@ -191,7 +191,7 @@ namespace
 						lastGeneration = generation;
 					}
 					const auto rgb = ToRgb8(frame);
-					const auto reading = locksmith::vision::ReadSixPlateDoor({frame.width, frame.height, frame.width * 3, rgb});
+					const auto reading = locksmith::vision::ReadLock({frame.width, frame.height, frame.width * 3, rgb});
 					std::optional<locksmith::LearningView> view;
 					if (guidance)
 					{
@@ -210,17 +210,17 @@ namespace
 						if (view && view->learned != s->effectCount)
 						{
 							s->effectCount = view->learned;
-							HydraHookEngineLogInfo("Locksmith measured effects: %zu/12", s->effectCount);
+							HydraHookEngineLogInfo("Locksmith measured effects: %zu/%zu", s->effectCount, view->plateCount * 2);
 						}
-						if (view && view->hint && (!s->view || s->view->hint != view->hint))
+						if (view && view->hint && (!s->view || s->view->hint != view->hint || s->view->plateCount != view->plateCount))
 						{
 							const auto& hint = *view->hint;
 							if (hint.remaining > 0)
 								HydraHookEngineLogInfo("Locksmith next plate %zu, %c, %zu moves left (selected %zu)",
 									hint.plate + 1, hint.key, hint.remaining, hint.selected + 1);
 							else
-								HydraHookEngineLogInfo("Locksmith learning %zu/12 effects, plate %zu, %c (selected %zu)",
-									view->learned, hint.plate + 1, hint.key, hint.selected + 1);
+								HydraHookEngineLogInfo("Locksmith learning %zu/%zu effects, plate %zu, %c (selected %zu)",
+									view->learned, view->plateCount * 2, hint.plate + 1, hint.key, hint.selected + 1);
 						}
 						s->view = view;
 						s->hintTime = frame.timestamp;

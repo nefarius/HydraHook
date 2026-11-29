@@ -75,7 +75,7 @@ namespace
 		try
 		{
 			const auto image = locksmith::lab::ReadRgbImage(path);
-			const auto reading = locksmith::vision::ReadSixPlateDoor(image.View());
+			const auto reading = locksmith::vision::ReadLock(image.View());
 			std::cout << "Geometry confidence: " << reading.confidence << '\n';
 			if (reading.status != Status::Recognized)
 			{

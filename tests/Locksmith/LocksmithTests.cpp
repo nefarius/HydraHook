@@ -2,6 +2,7 @@
 #include "../../samples/HydraHook-Locksmith/solver/PuzzleSolver.h"
 #include "../../samples/HydraHook-Locksmith/vision/LockInterface.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -92,8 +93,8 @@ namespace
 		constexpr std::size_t pitch = CalibratedWidth * 3u + 16;
 		std::vector<std::uint8_t> pixels(pitch * CalibratedHeight, 150);
 		const RgbFrame frame{CalibratedWidth, CalibratedHeight, pitch, pixels};
-		Check(ReadSixPlateDoor(frame).status == Status::NoMatch, "blank frame never exposes a puzzle");
-		Check(ReadSixPlateDoor({CalibratedWidth, CalibratedHeight, pitch, {}}).status == Status::UnsupportedFrame,
+		Check(ReadLock(frame).status == Status::NoMatch, "blank frame never exposes a puzzle");
+		Check(ReadLock({CalibratedWidth, CalibratedHeight, pitch, {}}).status == Status::UnsupportedFrame,
 			"a truncated RGB view is rejected");
 
 		// Painted hole centers for a synthetic frame at the calibration geometry.
@@ -125,13 +126,13 @@ namespace
 				paint(point, 3, {16, 16, 16});
 			if (plate == 4)
 			{
-				const auto partial = ReadSixPlateDoor(frame);
+				const auto partial = ReadLock(frame);
 				Check(partial.status == Status::Ambiguous && partial.positions.empty(),
 					"a partial arrangement does not publish positions");
 			}
 		}
 
-		const auto neutral = ReadSixPlateDoor(frame);
+		const auto neutral = ReadLock(frame);
 		Check(neutral.status == Status::Recognized && neutral.positions == State{1, 1, 3, 1, 0, -2},
 			"all six synthetic positions are recovered with padded rows");
 		Check(!neutral.selected, "equal plate colors leave selection unknown");
@@ -139,8 +140,27 @@ namespace
 		for (const auto point : {Point{129, 190}, Point{149, 203}, Point{170, 215},
 			Point{191, 228}, Point{213, 242}, Point{235, 255}})
 			paint(point, 1, {135, 150, 174});
-		const auto selected = ReadSixPlateDoor(frame);
+		const auto selected = ReadLock(frame);
 		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
+
+		std::ranges::fill(pixels, 150);
+		// Hole centers are relative to the common capture region.
+		constexpr std::array<std::array<Point, 6>, 5> fivePlateHoles{{
+			{{{195, 73}, {214, 83}, {233, 94}, {253, 104}, {294, 127}, {315, 139}}},
+			{{{225, 122}, {266, 144}, {287, 156}, {308, 168}, {329, 181}, {352, 193}}},
+			{{{196, 140}, {236, 163}, {257, 175}, {279, 187}, {300, 199}, {322, 212}}},
+			{{{206, 182}, {227, 194}, {249, 207}, {271, 220}, {293, 233}, {315, 246}}},
+			{{{38, 118}, {57, 130}, {76, 141}, {95, 152}, {114, 164}, {134, 176}}}
+		}};
+		for (const auto& row : fivePlateHoles)
+			for (const auto point : row)
+				paint(point, 4, {16, 16, 16});
+		for (const auto point : {Point{205, 75}, Point{224, 86}, Point{244, 97}, Point{264, 108},
+			Point{284, 119}, Point{305, 131}})
+			paint(point, 1, {135, 150, 174});
+		const auto five = ReadLock(frame);
+		Check(five.status == Status::Recognized && five.positions == State{1, -2, -2, -3, 3} && five.selected == 0,
+			"the centered five-plate layout recovers positions and selection");
 	}
 
 	void TestGuidance()
@@ -219,6 +239,19 @@ namespace
 		(void)sample();
 		const auto changedPlate = sample();
 		Check(changedPlate && changedPlate->learned == 0, "a selection change cancels a pending probe");
+
+		// The layout change must clear a probe even if the selected index stays the same.
+		learner.Key('D', time + 1ms);
+		reading.positions = {-2, 2, 0, 0, 0};
+		(void)sample();
+		const auto five = sample();
+		Check(five && five->plateCount == 5 && five->learned == 0 && five->hint,
+			"a five-plate lock starts with a clean learning session");
+		learner.Key('A', time + 1ms);
+		reading.positions = {-2, 3, 0, 0, 0};
+		(void)sample();
+		const auto fiveLearned = sample();
+		Check(fiveLearned && fiveLearned->learned == 1, "the learner records effects on a five-plate lock");
 	}
 
 }

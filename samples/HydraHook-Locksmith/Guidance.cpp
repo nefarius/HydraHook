@@ -42,7 +42,7 @@ namespace locksmith
 		}
 
 		missing_ = 0;
-		if (reading.positions == profile_.topology.goal)
+		if (reading.positions.size() != profile_.initial.size() || reading.positions == profile_.topology.goal)
 		{
 			Reset();
 			return {};
@@ -150,7 +150,8 @@ namespace locksmith
 		remaining_ = 0;
 		Topology topology{std::vector<PositionRange>(state.size(), {-3, 3}), State(state.size(), 0), {}};
 		std::vector<ActionId> known;
-		for (ActionId id = 0; id < actions_.size(); ++id)
+		const auto actionCount = state.size() * 2;
+		for (ActionId id = 0; id < actionCount; ++id)
 		{
 			if (actions_[id])
 			{
@@ -165,7 +166,7 @@ namespace locksmith
 			remaining_ = result.moves.size();
 			return;
 		}
-		if (known.size() == actions_.size())
+		if (known.size() == actionCount)
 			return;
 
 		// Take the shortest available route to a legal position for another probe.
@@ -179,7 +180,7 @@ namespace locksmith
 		for (std::size_t i = 0; i < frontier.size() && !stop.stop_requested(); ++i)
 		{
 			const auto current = frontier[i];
-			for (ActionId action = 0; action < actions_.size(); ++action)
+			for (ActionId action = 0; action < actionCount; ++action)
 			{
 				const int dest = current.state[action / 2] + (action % 2 ? -1 : 1);
 				if (!actions_[action] && dest >= -3 && dest <= 3 && !blocked_[action].contains(current.state))
@@ -201,13 +202,18 @@ namespace locksmith
 	{
 		if (reading.status == vision::Status::NoMatch && ++missing_ >= 4)
 			Reset();
-		if (reading.status != vision::Status::Recognized || !reading.selected || *reading.selected >= 6 ||
-			reading.positions.size() != 6 || !std::ranges::all_of(reading.positions, [](Position p) { return p >= -3 && p <= 3; }))
+		const auto plateCount = reading.positions.size();
+		if (reading.status != vision::Status::Recognized || !reading.selected || *reading.selected >= plateCount ||
+			(plateCount != 5 && plateCount != vision::MaxPlates) ||
+			!std::ranges::all_of(reading.positions, [](Position p) { return p >= -3 && p <= 3; }))
 		{
 			previous_.reset();
 			stable_.reset();
 			return {};
 		}
+		if (plateCount != plateCount_)
+			Reset();
+		plateCount_ = plateCount;
 		missing_ = 0;
 		if (std::ranges::all_of(reading.positions, [](Position p) { return p == 0; }))
 		{
@@ -222,7 +228,7 @@ namespace locksmith
 			return {};
 		}
 		ObserveEffect(sample, time);
-		LearningView view{.learned = static_cast<std::size_t>(std::ranges::count_if(actions_,
+		LearningView view{.plateCount = plateCount, .learned = static_cast<std::size_t>(std::ranges::count_if(actions_,
 			[](const auto& action) { return action.has_value(); })), .settling = probe_.has_value()};
 		if (!probe_)
 		{

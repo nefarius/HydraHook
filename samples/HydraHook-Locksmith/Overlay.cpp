@@ -42,8 +42,8 @@ namespace locksmith
 			if (view.hint)
 			{
 				const auto& hint = *view.hint;
-				const float plate = static_cast<float>(hint.plate);
-				const ImVec2 pin(1618.0f - plate * 29.75f, 353.0f + plate * 18.0f);
+				const auto center = vision::PinCenter(view.plateCount, hint.plate);
+				const ImVec2 pin(static_cast<float>(center.x), static_cast<float>(center.y));
 				draw->AddCircle(pin, 13.0f, IM_COL32(0, 0, 0, 240), 0, 5.0f);
 				draw->AddCircle(pin, 13.0f, accent, 0, 2.5f);
 				const float direction = hint.key == 'A' ? -1.0f : 1.0f;
@@ -56,7 +56,7 @@ namespace locksmith
 					std::snprintf(title, sizeof(title), "Plate %zu  |  %zu move%s left",
 						hint.plate + 1, hint.remaining, hint.remaining == 1 ? "" : "s");
 				else
-					std::snprintf(title, sizeof(title), "Learn plate %zu  |  %zu/12 effects", hint.plate + 1, view.learned);
+					std::snprintf(title, sizeof(title), "Learn plate %zu  |  %zu/%zu effects", hint.plate + 1, view.learned, view.plateCount * 2);
 				if (hint.selected == hint.plate)
 					std::snprintf(instruction, sizeof(instruction), "Tap %c", hint.key);
 				else
@@ -68,7 +68,7 @@ namespace locksmith
 			}
 			else
 			{
-				std::snprintf(title, sizeof(title), "Learning  |  %zu/12 effects", view.learned);
+				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", view.learned, view.plateCount * 2);
 				std::snprintf(instruction, sizeof(instruction), "%s", view.settling ? "Waiting for plates" : "No move found");
 			}
 			draw->AddRectFilled({1150, 790}, {1457, 866}, IM_COL32(18, 16, 12, 225), 5);

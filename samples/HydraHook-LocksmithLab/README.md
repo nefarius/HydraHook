@@ -1,6 +1,6 @@
 # HydraHook-LocksmithLab
 
-The lab reads a calibrated six-plate layout from a rendered screenshot and solves slider puzzles from an explicit action table. It replays the result before printing move names. It requires a C++23 compiler. Build the sample and its tests with the `Release_LIB` solution configuration.
+The lab reads calibrated five- and six-plate layouts from a rendered screenshot and solves slider puzzles from an explicit action table. It replays the result before printing move names. It requires a C++23 compiler. Build the sample and its tests with the `Release_LIB` solution configuration.
 
 ```powershell
 msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 "/t:samples\HydraHook-LocksmithLab;tests\HydraHook-LocksmithTests"
@@ -25,7 +25,7 @@ The lab prints the number of visited states, elapsed solve time, and the verifie
 
 ## Screenshot input
 
-Use a full-size, uncropped 1920×1080 SDR screenshot. The reader is calibrated for the recorded six-plate door and reports the top-to-bottom positions and currently highlighted plate. On Windows it reads PNG, BMP, and other WIC-supported files. Builds on other platforms read 8-bit binary RGB PPM, which Windows also accepts.
+Use a full-size, uncropped 1920×1080 SDR screenshot. The reader reports the top-to-bottom positions and currently highlighted plate for a recognized layout. On Windows it reads PNG, BMP, and other WIC-supported files. Builds on other platforms read 8-bit binary RGB PPM, which Windows also accepts.
 
 ```powershell
 bin\x64\HydraHook-LocksmithLab.exe --image opening.png
