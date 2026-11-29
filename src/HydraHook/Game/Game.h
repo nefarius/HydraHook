@@ -40,6 +40,7 @@ SOFTWARE.
 
 struct IDXGISwapChain;
 struct ID3D12CommandQueue;
+struct IUnknown;
 
 // Only constructed by the D3D12 ResizeBuffers/ResizeBuffers1 dispatchers.
 struct D3D12ResizePreExtension : HYDRAHOOK_EVT_PRE_EXTENSION
