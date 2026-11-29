@@ -56,8 +56,26 @@ namespace
 
     DWORD WINAPI UnloadHost(LPVOID parameter)
     {
-        FreeLibrary(static_cast<HMODULE>(parameter));
-        return 0;
+        const BOOL result = FreeLibrary(static_cast<HMODULE>(parameter));
+        return result ? TRUE : GetLastError();
+    }
+
+    DWORD TryUnloadHost(HMODULE host)
+    {
+        const HANDLE thread = CreateThread(nullptr, 0, UnloadHost, host, 0, nullptr);
+        Check(thread != nullptr, "unload thread");
+        if (!thread)
+            return 0;
+        const DWORD waited = WaitForSingleObject(thread, 20000);
+        if (waited != WAIT_OBJECT_0)
+        {
+            std::fprintf(stderr, "FAIL: FreeLibrary wait (0x%08lX)\n", static_cast<unsigned long>(waited));
+            TerminateProcess(GetCurrentProcess(), 1);
+        }
+        DWORD result = 0;
+        Check(GetExitCodeThread(thread, &result) != 0, "get unload thread exit code");
+        CloseHandle(thread);
+        return result;
     }
 }
 
@@ -268,22 +286,19 @@ int main()
     Check(setDetachResult != nullptr, "detach observer exported");
     if (setDetachResult)
         setDetachResult(&detachResult);
-    const HANDLE unloadThread = CreateThread(nullptr, 0, UnloadHost, host, 0, nullptr);
-    Check(unloadThread != nullptr, "unload thread");
-    if (unloadThread != nullptr)
+    using SetLifecycleLockFn = void (*)(BOOL);
+    const auto setLifecycleLock = reinterpret_cast<SetLifecycleLockFn>(
+        GetProcAddress(host, "HydraHookTest_SetLifecycleLock"));
+    Check(setLifecycleLock != nullptr, "lifecycle lock test helper exported");
+    if (setLifecycleLock)
     {
-        const DWORD waited = WaitForSingleObject(unloadThread, 20000);
-        if (waited != WAIT_OBJECT_0)
-        {
-            std::fprintf(stderr, "FreeLibrary wait timed out (WaitForSingleObject returned %lu)\n",
-                         static_cast<unsigned long>(waited));
-            TerminateProcess(GetCurrentProcess(), 1);
-        }
-        DWORD unloadExitCode = 0;
-        Check(GetExitCodeThread(unloadThread, &unloadExitCode) != 0 && unloadExitCode != 0,
-              "FreeLibrary unload thread exits non-zero (TRUE)");
-        CloseHandle(unloadThread);
+        setLifecycleLock(TRUE);
+        Check(TryUnloadHost(host) == ERROR_BUSY, "FreeLibrary reports lifecycle contention");
+        if (GetModuleHandleW(L"HydraHookTestHost.dll") != host)
+            return 1;
+        setLifecycleLock(FALSE);
     }
+    Check(TryUnloadHost(host) == TRUE, "FreeLibrary unload thread exits with TRUE after retry");
     Check(GetModuleHandleW(L"HydraHookTestHost.dll") == nullptr, "host unloaded");
     Check(detachResult == HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE,
           "FreeLibrary destroys the engine before DLL_PROCESS_DETACH");

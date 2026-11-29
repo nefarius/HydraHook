@@ -322,7 +322,8 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      * Shutdown.DisableThreadQuitMonitoring to let a host thread quit independently.
      * On FreeLibrary of the host module the hook destroys the engine before
      * entering the loader, then calls FreeLibraryAndExitThread(hLibModule, TRUE)
-     * so remote-thread ejectors observe a TRUE BOOL result. Call from DllMain() at
+     * so remote-thread ejectors observe a TRUE BOOL result. Busy teardown returns
+     * FALSE with ERROR_BUSY and can be retried. Call from DllMain() at
      * DLL_PROCESS_ATTACH.
      *
      * @param[in] HostInstance HMODULE of the injecting DLL (typically from DllMain).

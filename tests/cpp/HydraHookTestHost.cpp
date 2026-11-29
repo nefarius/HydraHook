@@ -2,6 +2,7 @@
 
 #include "HydraHook/Engine/HydraHookCore.h"
 #include "HydraHook/Engine/HydraHookDirect3D11.h"
+#include "../../src/HydraHook/Engine.h"
 
 extern "C" HYDRAHOOK_D3D_VERSION HydraHookEngineGameVersionForTest(PHYDRAHOOK_ENGINE engine);
 
@@ -24,6 +25,14 @@ static volatile LONG* g_detachResult = nullptr;
 extern "C" __declspec(dllexport) void HydraHookTest_SetDetachResult(volatile LONG* result)
 {
     g_detachResult = result;
+}
+
+extern "C" __declspec(dllexport) void HydraHookTest_SetLifecycleLock(BOOL acquire)
+{
+    if (acquire)
+        AcquireSRWLockExclusive(&g_engine->LifecycleLock);
+    else
+        ReleaseSRWLockExclusive(&g_engine->LifecycleLock);
 }
 
 extern "C" __declspec(dllexport) HydraHookTestState* HydraHookTest_GetState(void)
