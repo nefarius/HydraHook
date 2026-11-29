@@ -1056,13 +1056,26 @@ void HydraHookLoggingDisableAsync()
 
 std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel, bool allowAsync)
 {
-	SrwSharedLock lock(&g_hostLoggerLock);
-	auto base = spdlog::get("HYDRAHOOK");
-	if (!base)
+	const auto clone = [channel, allowAsync]() -> std::shared_ptr<spdlog::logger>
+	{
+		auto base = spdlog::get("HYDRAHOOK");
+		if (!base)
+			return nullptr;
+		if (!allowAsync && std::dynamic_pointer_cast<spdlog::async_logger>(base))
+			return nullptr;
+		return channel ? base->clone(channel) : base;
+	};
+
+	if (allowAsync)
+	{
+		SrwSharedLock lock(&g_hostLoggerLock);
+		return clone();
+	}
+
+	SrwTrySharedLock lock(&g_hostLoggerLock);
+	if (!lock)
 		return nullptr;
-	if (!allowAsync && std::dynamic_pointer_cast<spdlog::async_logger>(base))
-		return nullptr;
-	return channel ? base->clone(channel) : base;
+	return clone();
 }
 
 /**

@@ -246,7 +246,8 @@ void HydraHookLoggingEnableAsync();
 void HydraHookLoggingDisableAsync();
 
 /** @brief Clones the registered HYDRAHOOK logger; replacement cannot drop it during this call.
- *  DllMain paths pass allowAsync=false so sink_it_ cannot lock() the worker pool. */
+ *  DllMain paths pass allowAsync=false: skip async loggers and try-lock so detach cannot
+ *  wait on the host logger lock under the loader lock. */
 std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel, bool allowAsync = true);
 
 /** @brief Tears down the registered engine before explicit unload. Busy failures keep the hook installed. */
