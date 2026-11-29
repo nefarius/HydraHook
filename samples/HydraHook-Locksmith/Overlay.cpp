@@ -76,7 +76,7 @@ namespace locksmith
 			draw->AddText(nullptr, 20.0f, {1168, 803}, IM_COL32(242, 236, 220, 255), title);
 			draw->AddText(nullptr, 23.0f, {1168, 831}, accent, instruction);
 			draw->AddText(nullptr, 15.0f, {1168, 856}, IM_COL32(242, 236, 220, 255),
-				automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift+F8 for auto mode");
+				automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume");
 		}
 	}
 

@@ -45,6 +45,7 @@ namespace
 		unsigned keysDown = 0;
 		bool focused = false;
 		bool hotkeyDown = false;
+		bool resumeRequested = false;
 		std::optional<Clock::time_point> autoRequest;
 		locksmith::AutoRun automatic;
 		char heldKey = 0;
@@ -81,6 +82,7 @@ namespace
 			HydraHookEngineLogInfo("Locksmith auto mode canceled");
 		s.automatic.Stop();
 		s.autoRequest.reset();
+		s.resumeRequested = false;
 		ReleaseKey(s);
 	}
 
@@ -124,15 +126,19 @@ namespace
 			if (keys[i] != s.heldKey && KeyDown(keys[i]))
 				down |= 1u << i;
 		const auto now = Clock::now();
-		const bool hotkey = focused && KeyDown(VK_F8) && KeyDown(VK_CONTROL) && KeyDown(VK_SHIFT);
+		const bool resume = focused && KeyDown(VK_F7);
+		const bool hotkey = focused && (resume || KeyDown(VK_F8)) && KeyDown(VK_CONTROL) && KeyDown(VK_SHIFT);
 		if (focused && s.focused)
 		{
 			if (hotkey && !s.hotkeyDown)
 			{
 				if (s.automatic.Active() || s.autoRequest)
 					StopAuto(s);
-				else if (s.view && s.view->hint && now - s.hintTime < 500ms)
+				else if (s.view && (resume || s.view->hint) && now - s.hintTime < 500ms)
+				{
 					s.autoRequest = now;
+					s.resumeRequested = resume;
+				}
 			}
 			for (unsigned i = 0; i < std::size(keys); ++i)
 				if ((down & ~s.keysDown) & (1u << i))
@@ -162,7 +168,7 @@ namespace
 		}
 		const bool ready = !s.heldKey && !s.keysDown && !KeyDown(VK_CONTROL) && !KeyDown(VK_SHIFT) &&
 			!KeyDown(VK_MENU) && !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN);
-		if (s.autoRequest && ready && view && view->hint && frameTime >= *s.autoRequest && now - frameTime < 500ms)
+		if (s.autoRequest && !s.resumeRequested && ready && view && view->hint && frameTime >= *s.autoRequest && now - frameTime < 500ms)
 		{
 			s.autoRequest.reset();
 			s.automatic.Start();
@@ -217,7 +223,7 @@ namespace
 					std::lock_guard lock(gate);
 					const auto now = Clock::now();
 					if (s->autoRequest && now - *s->autoRequest > 1s)
-						s->autoRequest.reset();
+						StopAuto(*s);
 					if ((s->automatic.Active() || s->autoRequest) && GetForegroundWindow() != s->window)
 						StopAuto(*s);
 					if (s->automatic.Active())
@@ -293,6 +299,18 @@ namespace
 						std::lock_guard lock(gate);
 						if (generation == s->generation && !s->failed)
 						{
+							if (s->resumeRequested && s->autoRequest && frame.timestamp >= *s->autoRequest &&
+								reading.status == locksmith::vision::Status::Recognized && reading.selected)
+							{
+								s->resumeRequested = false;
+								if (!guidance && learner.Resume(reading.positions.size()))
+									HydraHookEngineLogInfo("Locksmith restored the previous lock model");
+								else
+								{
+									s->autoRequest.reset();
+									HydraHookEngineLogInfo("Locksmith has no saved model for this plate count");
+								}
+							}
 							broken = s->automatic.ObservePick(reading, frame.timestamp);
 							replacingPick = s->automatic.ReplacingPick();
 							if (broken)

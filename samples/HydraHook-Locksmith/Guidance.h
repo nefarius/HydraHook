@@ -97,6 +97,7 @@ namespace locksmith
 		void PickBroke(const PickBreak& move);
 		std::optional<LearningView> Observe(const vision::Reading& reading, Time time, std::stop_token stop = {}, bool replacingPick = false);
 		void Reset();
+		bool Resume(std::size_t plateCount);
 
 	private:
 		struct Sample
@@ -115,15 +116,21 @@ namespace locksmith
 		void ObserveEffect(const Sample& after, Time time);
 		void Plan(const State& state, std::stop_token stop);
 
-		std::array<std::optional<Action>, vision::MaxPlates * 2> actions_;
-		std::array<std::set<State>, vision::MaxPlates * 2> blocked_;
+		struct Model
+		{
+			std::array<std::optional<Action>, vision::MaxPlates * 2> actions;
+			std::array<std::set<State>, vision::MaxPlates * 2> blocked;
+			std::array<unsigned, vision::MaxPlates * 2> breaks{};
+			std::size_t plateCount = 0;
+		};
+		Model model_;
+		std::optional<Model> saved_;
 		std::optional<Sample> previous_;
 		std::optional<Sample> stable_;
 		std::optional<Probe> probe_;
 		State plannedFrom_;
 		std::optional<ActionId> next_;
 		std::size_t remaining_ = 0;
-		std::size_t plateCount_ = 0;
 		unsigned missing_ = 0;
 	};
 }

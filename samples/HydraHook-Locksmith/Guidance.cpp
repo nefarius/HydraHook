@@ -1,6 +1,8 @@
 #include "Guidance.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -90,7 +92,21 @@ namespace locksmith
 
 	void Learner::Reset()
 	{
+		if (std::ranges::any_of(model_.actions, [](const auto& action) { return action.has_value(); }))
+			saved_ = std::move(model_);
+		auto saved = std::move(saved_);
 		*this = Learner{};
+		saved_ = std::move(saved);
+	}
+
+	bool Learner::Resume(std::size_t plateCount)
+	{
+		if (model_.plateCount != plateCount || !saved_ || saved_->plateCount != plateCount)
+			return false;
+		auto saved = std::move(*saved_);
+		*this = Learner{};
+		model_ = std::move(saved);
+		return true;
 	}
 
 	void Learner::Key(char key, Time time)
@@ -114,9 +130,10 @@ namespace locksmith
 		previous_.reset();
 		stable_.reset();
 		const auto id = move.plate * 2 + (move.key == 'D');
-		if (id < actions_.size() && move.positions.size() == plateCount_ && !actions_[id])
+		if (move.plate < model_.plateCount && move.positions.size() == model_.plateCount && !model_.actions[id])
 		{
-			blocked_[id].insert(move.positions);
+			model_.blocked[id].insert(move.positions);
+			++model_.breaks[id];
 			plannedFrom_.clear();
 		}
 	}
@@ -136,9 +153,9 @@ namespace locksmith
 		{
 			if (time - probe_->pressed < 650ms)
 				return;
-			if (!actions_[id])
+			if (!model_.actions[id])
 			{
-				blocked_[id].insert(after.positions);
+				model_.blocked[id].insert(after.positions);
 				plannedFrom_.clear();
 			}
 		}
@@ -150,11 +167,12 @@ namespace locksmith
 			const auto singleTap = std::ranges::all_of(offsets, [](Position offset) { return offset >= -1 && offset <= 1; });
 			if (singleTap && offsets[after.selected] == (id % 2 ? -1 : 1))
 			{
-				if (!actions_[id])
-					actions_[id] = Action{std::move(offsets)};
-				else if (actions_[id]->offsets != offsets)
-					actions_[id].reset();
-				blocked_[id].clear();
+				if (!model_.actions[id])
+					model_.actions[id] = Action{std::move(offsets)};
+				else if (model_.actions[id]->offsets != offsets)
+					model_.actions[id].reset();
+				model_.blocked[id].clear();
+				model_.breaks[id] = 0;
 				plannedFrom_.clear();
 			}
 		}
@@ -171,9 +189,9 @@ namespace locksmith
 		const auto actionCount = state.size() * 2;
 		for (ActionId id = 0; id < actionCount; ++id)
 		{
-			if (actions_[id])
+			if (model_.actions[id])
 			{
-				topology.actions.push_back(*actions_[id]);
+				topology.actions.push_back(*model_.actions[id]);
 				known.push_back(id);
 			}
 		}
@@ -195,16 +213,30 @@ namespace locksmith
 		};
 		std::set<State> seen{state};
 		std::vector<PositionToProbe> frontier{{state, {}}};
+		std::optional<std::pair<unsigned, int>> retryRisk;
 		for (std::size_t i = 0; i < frontier.size() && !stop.stop_requested(); ++i)
 		{
 			const auto current = frontier[i];
 			for (ActionId action = 0; action < actionCount; ++action)
 			{
 				const int dest = current.state[action / 2] + (action % 2 ? -1 : 1);
-				if (!actions_[action] && dest >= -3 && dest <= 3 && !blocked_[action].contains(current.state))
+				if (!model_.actions[action] && dest >= -3 && dest <= 3 && !model_.blocked[action].contains(current.state))
 				{
-					next_ = current.first.value_or(action);
-					return;
+					const auto breaks = model_.breaks[action];
+					if (breaks == 0)
+					{
+						next_ = current.first.value_or(action);
+						return;
+					}
+					// If every remaining probe has broken a pick, prefer states with room for linked pins to move.
+					const int distance = std::accumulate(current.state.begin(), current.state.end(), 0,
+						[](int total, Position pin) { return total + std::abs(pin); });
+					const auto risk = std::pair{breaks, distance};
+					if (!retryRisk || risk < *retryRisk)
+					{
+						next_ = current.first.value_or(action);
+						retryRisk = risk;
+					}
 				}
 			}
 			for (ActionId iAction = 0; iAction < known.size() && frontier.size() < 4096; ++iAction)
@@ -229,9 +261,9 @@ namespace locksmith
 			stable_.reset();
 			return {};
 		}
-		if (plateCount != plateCount_)
+		if (plateCount != model_.plateCount)
 			Reset();
-		plateCount_ = plateCount;
+		model_.plateCount = plateCount;
 		missing_ = 0;
 		if (std::ranges::all_of(reading.positions, [](Position p) { return p == 0; }))
 		{
@@ -246,7 +278,7 @@ namespace locksmith
 			return {};
 		}
 		ObserveEffect(sample, time);
-		LearningView view{.plateCount = plateCount, .learned = static_cast<std::size_t>(std::ranges::count_if(actions_,
+		LearningView view{.plateCount = plateCount, .learned = static_cast<std::size_t>(std::ranges::count_if(model_.actions,
 			[](const auto& action) { return action.has_value(); })), .settling = probe_.has_value()};
 		if (!probe_)
 		{
@@ -256,7 +288,7 @@ namespace locksmith
 			if (next_)
 			{
 				view.hint = Hint{*next_ / 2, sample.selected, *next_ % 2 ? 'D' : 'A', remaining_};
-				if (const auto& action = actions_[*next_])
+				if (const auto& action = model_.actions[*next_])
 				{
 					const Topology move{std::vector<PositionRange>(plateCount, {-3, 3}), State(plateCount, 0), {*action}};
 					view.expectedMove = ApplyMove(move, sample.positions, 0);

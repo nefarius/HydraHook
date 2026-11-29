@@ -384,6 +384,40 @@ namespace
 		Check(run.Active() && !run.ReplacingPick(), "the runner returns to auto mode with the learned route");
 	}
 
+	void TestResumeAndAlternateProbe()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		Learner::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {0, -1, 0, 0, 0, 0}, 0};
+		const auto sample = [&] { return learner.Observe(reading, time += 200ms); };
+		(void)sample();
+		(void)sample();
+		learner.Key('A', time + 1ms);
+		reading.positions[0] = 1;
+		(void)sample();
+		const auto beforeBreak = sample();
+		Check(beforeBreak && beforeBreak->learned == 1 && beforeBreak->hint == Hint{0, 0, 'D', 0},
+			"the learner initially suggests the unmeasured reverse effect");
+		learner.PickBroke({{2, -1, 0, 0, 0, 0}, 0, 'D'});
+		(void)sample();
+		const auto afterBreak = sample();
+		Check(afterBreak && afterBreak->hint == Hint{1, 0, 'A', 0},
+			"a probe that broke a pick is deprioritized even at a different position");
+
+		const vision::Reading missing{vision::Status::NoMatch, {}, 0, {}, {}};
+		for (int i = 0; i < 4; ++i)
+			(void)learner.Observe(missing, time += 200ms);
+		(void)sample();
+		const auto reopened = sample();
+		Check(reopened && reopened->learned == 0, "opening another lock starts a fresh model by default");
+		Check(!learner.Resume(5) && learner.Resume(6), "a deliberate resume requires the previous plate count");
+		(void)sample();
+		const auto resumed = sample();
+		Check(resumed && resumed->learned == 1 && resumed->hint == afterBreak->hint,
+			"resuming retains learned effects and the priority of alternate probes");
+	}
+
 }
 
 int main()
@@ -396,5 +430,6 @@ int main()
 	TestLearning();
 	TestAutoRun();
 	TestAutoPickRecovery();
+	TestResumeAndAlternateProbe();
 	std::cout << "Locksmith solver and vision tests passed\n";
 }
