@@ -44,7 +44,11 @@ namespace
 		std::size_t effectCount = 0;
 		unsigned keysDown = 0;
 		bool focused = false;
-		bool learning = false;
+		bool hotkeyDown = false;
+		std::optional<Clock::time_point> autoRequest;
+		locksmith::AutoRun automatic;
+		char heldKey = 0;
+		Clock::time_point releaseAt{};
 		std::uint64_t generation = 0;
 		bool initialized = false;
 		bool resizing = false;
@@ -56,8 +60,33 @@ namespace
 	Session* session = nullptr;
 	bool stopping = false;
 
+	bool SendKey(char key, bool release)
+	{
+		INPUT input{};
+		input.type = INPUT_KEYBOARD;
+		input.ki.wVk = static_cast<WORD>(key);
+		input.ki.dwFlags = release ? KEYEVENTF_KEYUP : 0;
+		return SendInput(1, &input, static_cast<int>(sizeof(input))) == 1;
+	}
+
+	void ReleaseKey(Session& s)
+	{
+		if (s.heldKey && SendKey(s.heldKey, true))
+			s.heldKey = 0;
+	}
+
+	void StopAuto(Session& s)
+	{
+		if (s.automatic.Active())
+			HydraHookEngineLogInfo("Locksmith auto mode canceled");
+		s.automatic.Stop();
+		s.autoRequest.reset();
+		ReleaseKey(s);
+	}
+
 	bool CloseGraphics(Session& s)
 	{
+		StopAuto(s);
 		s.view.reset();
 		s.keyCount = 0;
 		s.focused = false;
@@ -71,36 +100,89 @@ namespace
 		return true;
 	}
 
+	bool KeyDown(int key)
+	{
+		return (GetAsyncKeyState(key) & 0x8000) != 0;
+	}
+
+	void QueueKey(Session& s, char key, Clock::time_point time)
+	{
+		if (s.keyCount == s.keys.size())
+		{
+			s.keyCount = 0;
+			key = '\0';
+		}
+		s.keys[s.keyCount++] = {key, time};
+	}
+
 	void SampleKeys(Session& s)
 	{
 		constexpr char keys[]{'A', 'D', 'W', 'S', 'R', VK_ESCAPE};
 		const bool focused = GetForegroundWindow() == s.window;
 		unsigned down = 0;
 		for (unsigned i = 0; focused && i < std::size(keys); ++i)
-			if (GetAsyncKeyState(keys[i]) & 0x8000)
+			if (keys[i] != s.heldKey && KeyDown(keys[i]))
 				down |= 1u << i;
 		const auto now = Clock::now();
-		const auto record = [&](char key)
-		{
-			if (s.keyCount == s.keys.size())
-			{
-				s.keyCount = 0;
-				key = '\0';
-			}
-			s.keys[s.keyCount++] = {key, now};
-		};
+		const bool hotkey = focused && KeyDown(VK_F8) && KeyDown(VK_CONTROL) && KeyDown(VK_SHIFT);
 		if (focused && s.focused)
 		{
+			if (hotkey && !s.hotkeyDown)
+			{
+				if (s.automatic.Active() || s.autoRequest)
+					StopAuto(s);
+				else if (s.view && s.view->hint && now - s.hintTime < 500ms)
+					s.autoRequest = now;
+			}
 			for (unsigned i = 0; i < std::size(keys); ++i)
 				if ((down & ~s.keysDown) & (1u << i))
-					record(keys[i]);
+				{
+					StopAuto(s);
+					QueueKey(s, keys[i], now);
+				}
 		}
 		else if (s.focused)
 		{
-			record('\0');
+			StopAuto(s);
+			QueueKey(s, '\0', now);
 		}
 		s.focused = focused;
 		s.keysDown = down;
+		s.hotkeyDown = hotkey;
+	}
+
+	void AdvanceAuto(Session& s, const locksmith::vision::Reading& reading,
+		const std::optional<locksmith::LearningView>& view, Clock::time_point frameTime)
+	{
+		const auto now = Clock::now();
+		if (GetForegroundWindow() != s.window)
+		{
+			StopAuto(s);
+			return;
+		}
+		const bool ready = !s.heldKey && !s.keysDown && !KeyDown(VK_CONTROL) && !KeyDown(VK_SHIFT) &&
+			!KeyDown(VK_MENU) && !KeyDown(VK_LWIN) && !KeyDown(VK_RWIN);
+		if (s.autoRequest && ready && view && view->hint && frameTime >= *s.autoRequest && now - frameTime < 500ms)
+		{
+			s.autoRequest.reset();
+			s.automatic.Start();
+			HydraHookEngineLogInfo("Locksmith auto mode started");
+		}
+		const bool active = s.automatic.Active();
+		if (const auto key = s.automatic.Step(reading, view, frameTime, now, ready))
+		{
+			if (GetForegroundWindow() != s.window || !SendKey(*key, false))
+			{
+				StopAuto(s);
+				return;
+			}
+			s.heldKey = *key;
+			s.releaseAt = now + 65ms;
+			QueueKey(s, *key, now);
+			HydraHookEngineLogInfo("Locksmith auto tapped %c", *key);
+		}
+		else if (active && !s.automatic.Active())
+			HydraHookEngineLogInfo("Locksmith auto mode stopped after the lock reading changed");
 	}
 
 	void Work(std::stop_token stop, Session* s)
@@ -121,10 +203,6 @@ namespace
 				guidance.emplace(locksmith::ReadPuzzle(input));
 			}
 			locksmith::Learner learner;
-			{
-				std::lock_guard lock(gate);
-				s->learning = !guidance;
-			}
 			HydraHookEngineLogInfo(guidance ? "Locksmith profile loaded" : "Locksmith learning move effects");
 
 			std::uint64_t lastGeneration = 0;
@@ -137,8 +215,24 @@ namespace
 				HRESULT status = S_FALSE;
 				{
 					std::lock_guard lock(gate);
+					const auto now = Clock::now();
+					if (s->autoRequest && now - *s->autoRequest > 1s)
+						s->autoRequest.reset();
+					if ((s->automatic.Active() || s->autoRequest) && GetForegroundWindow() != s->window)
+						StopAuto(*s);
+					if (s->automatic.Active())
+					{
+						s->automatic.Expire(now);
+						if (!s->automatic.Active())
+							HydraHookEngineLogInfo("Locksmith auto mode stopped while waiting for a move confirmation");
+					}
+					if (s->heldKey && (!s->automatic.Active() || now >= s->releaseAt))
+						ReleaseKey(*s);
 					if (s->failed)
+					{
+						StopAuto(*s);
 						return;
+					}
 					if (!s->resizing && s->chain)
 					{
 						if (!s->initialized)
@@ -157,7 +251,7 @@ namespace
 						}
 						status = s->capture.TryReadLatest(frame);
 						generation = s->generation;
-						if (status == S_OK && s->learning)
+						if (status == S_OK)
 						{
 							while (eventCount < s->keyCount && s->keys[eventCount].time <= frame.timestamp)
 							{
@@ -175,6 +269,7 @@ namespace
 				if (FAILED(status))
 				{
 					std::lock_guard lock(gate);
+					StopAuto(*s);
 					s->view.reset();
 					s->failed = true;
 					HydraHookEngineLogError("Locksmith readback failed (0x%08X)", static_cast<unsigned>(status));
@@ -196,7 +291,7 @@ namespace
 					if (guidance)
 					{
 						if (const auto hint = guidance->Observe(reading, stop))
-							view = locksmith::LearningView{.hint = hint};
+							view = locksmith::LearningView{.hint = hint, .expectedMove = guidance->ExpectedMove(reading.positions)};
 					}
 					else
 					{
@@ -207,6 +302,8 @@ namespace
 					std::lock_guard lock(gate);
 					if (generation == s->generation && !s->failed)
 					{
+						if (!stop.stop_requested() && (s->automatic.Active() || s->autoRequest))
+							AdvanceAuto(*s, reading, view, frame.timestamp);
 						if (view && view->learned != s->effectCount)
 						{
 							s->effectCount = view->learned;
@@ -233,6 +330,7 @@ namespace
 		catch (const std::exception& error)
 		{
 			std::lock_guard lock(gate);
+			StopAuto(*s);
 			s->failed = true;
 			s->view.reset();
 			HydraHookEngineLogError("Locksmith worker failed: %s", error.what());
@@ -267,17 +365,17 @@ namespace
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
 			return;
-		if (s.learning)
-			SampleKeys(s);
+		SampleKeys(s);
 		const auto hr = s.capture.TryCapture();
 		if (FAILED(hr))
 		{
+			StopAuto(s);
 			s.failed = true;
 			s.view.reset();
 			return;
 		}
 		if (s.view && Clock::now() - s.hintTime < 800ms)
-			s.overlay.Draw(*s.chain.Get(), *s.view);
+			s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active());
 	}
 
 	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION)

@@ -31,6 +31,11 @@ namespace locksmith
 		moves_.clear();
 	}
 
+	std::optional<State> Guidance::ExpectedMove(const State& positions) const
+	{
+		return moves_.empty() ? std::nullopt : ApplyMove(profile_.topology, positions, moves_.front());
+	}
+
 	std::optional<Hint> Guidance::Observe(const vision::Reading& reading, std::stop_token stop)
 	{
 		if (reading.status != vision::Status::Recognized)
@@ -236,8 +241,100 @@ namespace locksmith
 			if (plannedFrom_ != sample.positions)
 				Plan(sample.positions, stop);
 			if (next_)
+			{
 				view.hint = Hint{*next_ / 2, sample.selected, *next_ % 2 ? 'D' : 'A', remaining_};
+				if (const auto& action = actions_[*next_])
+				{
+					const Topology move{std::vector<PositionRange>(plateCount, {-3, 3}), State(plateCount, 0), {*action}};
+					view.expectedMove = ApplyMove(move, sample.positions, 0);
+				}
+			}
 		}
 		return view;
+	}
+
+	void AutoRun::Start()
+	{
+		*this = AutoRun{};
+		active_ = true;
+	}
+
+	void AutoRun::Expire(Time now)
+	{
+		using namespace std::chrono_literals;
+		if (pending_ && now - pending_->sent > 1800ms)
+			Stop();
+	}
+
+	std::optional<char> AutoRun::Step(const vision::Reading& reading, const std::optional<LearningView>& view,
+		Time captured, Time now, bool canSend)
+	{
+		using namespace std::chrono_literals;
+		Expire(now);
+		if (!active_ || now - captured > 500ms)
+			return {};
+		const bool stable = reading.status == vision::Status::Recognized && reading.selected &&
+			previousSelected_ == reading.selected && previousPositions_ == reading.positions;
+		previousSelected_ = reading.selected;
+		previousPositions_ = reading.positions;
+		if (!view && !pending_)
+			Stop();
+		if (!view || view->settling || !reading.selected || (pending_ && !stable))
+			return {};
+
+		if (pending_)
+		{
+			const auto& p = *pending_;
+			if (captured <= p.sent)
+				return {};
+			const bool unchanged = reading.positions == p.before && *reading.selected == p.selected;
+			if (unchanged && (p.expected || captured - p.sent < 650ms ||
+				(view->hint && view->hint->plate == p.selected && view->hint->key == p.key)))
+				return {};
+
+			const auto wantedPlate = p.key == 'W' ? p.selected - 1 : p.key == 'S' ? p.selected + 1 : p.selected;
+			bool confirmed = *reading.selected == wantedPlate && reading.positions.size() == p.before.size();
+			if (confirmed && p.expected)
+				confirmed = reading.positions == *p.expected;
+			else if (confirmed && !unchanged)
+			{
+				for (std::size_t i = 0; i < p.before.size(); ++i)
+				{
+					const int delta = reading.positions[i] - p.before[i];
+					confirmed &= i == p.selected ? delta == (p.key == 'A' ? 1 : -1) : delta >= -1 && delta <= 1;
+				}
+			}
+			if (!confirmed)
+			{
+				Stop();
+				return {};
+			}
+			pending_.reset();
+		}
+		if (!view->hint || inputs_ >= 160)
+		{
+			Stop();
+			return {};
+		}
+		if (!canSend)
+			return {};
+		const auto& hint = *view->hint;
+		if (hint.plate >= reading.positions.size() || *reading.selected >= reading.positions.size() ||
+			(hint.key != 'A' && hint.key != 'D'))
+		{
+			Stop();
+			return {};
+		}
+		char key = hint.key;
+		auto expected = view->expectedMove;
+		if (hint.plate != *reading.selected)
+		{
+			key = hint.plate < *reading.selected ? 'W' : 'S';
+			expected = reading.positions;
+		}
+		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now};
+		previousSelected_.reset();
+		++inputs_;
+		return key;
 	}
 }

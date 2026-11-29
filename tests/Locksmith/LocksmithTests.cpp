@@ -254,6 +254,45 @@ namespace
 		Check(fiveLearned && fiveLearned->learned == 1, "the learner records effects on a five-plate lock");
 	}
 
+	void TestAutoRun()
+	{
+		using namespace std::chrono_literals;
+		AutoRun run;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0}, 1};
+		std::optional<LearningView> view = LearningView{
+			.hint = Hint{0, 1, 'A', 2}, .plateCount = 5, .expectedMove = State{-1, 1, 0, 0, 0}};
+		const auto sample = [&](bool ready = true) {
+			time += 200ms;
+			return run.Step(reading, view, time, time + 1ms, ready);
+		};
+		Check(!sample(), "auto mode begins disabled");
+		run.Start();
+		Check(!sample(false) && sample() == 'W', "auto mode selects one plate after input is ready");
+		Check(!sample() && !sample(), "an unchanged selection cannot trigger a second tap");
+		reading.selected = 0;
+		view->hint->selected = 0;
+		Check(!sample() && sample() == 'A', "two readings of the expected selection allow the move");
+		Check(!sample() && !sample(), "a known move waits for the predicted pin positions");
+		reading.positions = {-1, 1, 0, 0, 0};
+		view->hint->remaining = 1;
+		view->expectedMove = State(5, 0);
+		Check(!sample() && sample() == 'A', "the predicted positions advance the solution");
+		reading.positions[1] = 1;
+		reading.positions[0] = 0;
+		Check(!sample() && !sample() && !run.Active(), "a different stable position stops auto without another key");
+
+		run.Start();
+		view->expectedMove.reset();
+		view->hint = Hint{0, 0, 'A', 0};
+		Check(sample() == 'A', "auto mode can collect unknown move effects");
+		Check(!sample() && !sample() && !sample() && !sample(), "an unacknowledged probe never repeats automatically");
+		view->hint = Hint{0, 0, 'D', 0};
+		Check(sample() == 'D', "a settled blocked probe allows a different exploration move");
+		run.Expire(time + 2s);
+		Check(!run.Active() && !sample(), "loss of confirmation times out without sending another key");
+	}
+
 }
 
 int main()
@@ -264,5 +303,6 @@ int main()
 	TestImageRecognition();
 	TestGuidance();
 	TestLearning();
+	TestAutoRun();
 	std::cout << "Locksmith solver and vision tests passed\n";
 }

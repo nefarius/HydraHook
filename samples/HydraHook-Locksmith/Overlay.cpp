@@ -33,7 +33,7 @@ namespace locksmith
 			ImGuiContext* previous;
 		};
 
-		void DrawHint(const LearningView& view)
+		void DrawHint(const LearningView& view, bool automatic)
 		{
 			auto* draw = ImGui::GetForegroundDrawList();
 			constexpr ImU32 accent = IM_COL32(255, 208, 118, 255);
@@ -71,10 +71,12 @@ namespace locksmith
 				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", view.learned, view.plateCount * 2);
 				std::snprintf(instruction, sizeof(instruction), "%s", view.settling ? "Waiting for plates" : "No move found");
 			}
-			draw->AddRectFilled({1150, 790}, {1457, 866}, IM_COL32(18, 16, 12, 225), 5);
-			draw->AddRectFilled({1150, 790}, {1154, 866}, accent, 2);
+			draw->AddRectFilled({1150, 790}, {1457, 878}, IM_COL32(18, 16, 12, 225), 5);
+			draw->AddRectFilled({1150, 790}, {1154, 878}, accent, 2);
 			draw->AddText(nullptr, 20.0f, {1168, 803}, IM_COL32(242, 236, 220, 255), title);
 			draw->AddText(nullptr, 23.0f, {1168, 831}, accent, instruction);
+			draw->AddText(nullptr, 15.0f, {1168, 856}, IM_COL32(242, 236, 220, 255),
+				automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift+F8 for auto mode");
 		}
 	}
 
@@ -166,7 +168,7 @@ namespace locksmith
 		return true;
 	}
 
-	void Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view)
+	void Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic)
 	{
 		auto& r = *renderer_;
 		const auto completed = r.fence->GetCompletedValue();
@@ -184,7 +186,7 @@ namespace locksmith
 		io.DeltaTime = 1.0f / 60.0f;
 		ImGui_ImplDX12_NewFrame();
 		ImGui::NewFrame();
-		DrawHint(view);
+		DrawHint(view, automatic);
 		ImGui::Render();
 
 		const auto target = r.target->GetCPUDescriptorHandleForHeapStart();

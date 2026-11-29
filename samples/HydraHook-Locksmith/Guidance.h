@@ -23,6 +23,7 @@ namespace locksmith
 	public:
 		explicit Guidance(Puzzle profile);
 		std::optional<Hint> Observe(const vision::Reading& reading, std::stop_token stop = {});
+		std::optional<State> ExpectedMove(const State& positions) const;
 		void Reset();
 
 	private:
@@ -40,8 +41,36 @@ namespace locksmith
 		std::size_t plateCount = vision::MaxPlates;
 		std::size_t learned = 0;
 		bool settling = false;
+		std::optional<State> expectedMove{};
 
 		bool operator==(const LearningView&) const = default;
+	};
+
+	class AutoRun
+	{
+	public:
+		using Time = std::chrono::steady_clock::time_point;
+		void Start();
+		void Stop() { active_ = false; }
+		bool Active() const { return active_; }
+		void Expire(Time now);
+		std::optional<char> Step(const vision::Reading& reading, const std::optional<LearningView>& view,
+			Time captured, Time now, bool canSend);
+
+	private:
+		struct Pending
+		{
+			State before;
+			std::optional<State> expected;
+			std::size_t selected;
+			char key;
+			Time sent;
+		};
+		std::optional<Pending> pending_;
+		State previousPositions_;
+		std::optional<std::size_t> previousSelected_;
+		unsigned inputs_ = 0;
+		bool active_ = false;
 	};
 
 	class Learner
