@@ -27,6 +27,8 @@ namespace locksmith::vision
 		unsigned height;
 		std::size_t rowPitch;
 		std::span<const std::uint8_t> pixels;
+		int originX = 0;
+		int originY = 0;
 	};
 
 	struct Region
@@ -36,6 +38,9 @@ namespace locksmith::vision
 		int width;
 		int height;
 	};
+
+	// Covers all calibrated plate probes and the pick counter.
+	inline constexpr Region RecognitionRegion{1300, 245, 500, 610};
 
 	enum class Status
 	{

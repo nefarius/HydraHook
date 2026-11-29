@@ -203,6 +203,39 @@ namespace
 		return FAILED(hr) ? hr : HydraHookD3D12ReadbackTrySubmit(capture, buffer.Get(), queue);
 	}
 
+	void TestRegionCapture(Host& host)
+	{
+		const auto draw = host.Draw(false);
+		const auto desc = draw.backBuffer->GetDesc();
+		constexpr RECT region{5, 23, 42, 39};
+		PHYDRAHOOK_D3D12_READBACK capture = nullptr;
+		constexpr RECT empty{5, 6, 5, 8};
+		constexpr RECT outside{5, 23, 72, 39};
+		Check(HydraHookD3D12ReadbackCreateRegion(host.queue.Get(), &desc, &empty, &capture) == E_INVALIDARG &&
+			!capture, "empty crop is rejected");
+		Check(HydraHookD3D12ReadbackCreateRegion(host.queue.Get(), &desc, &outside, &capture) == E_INVALIDARG &&
+			!capture, "out of bounds crop is rejected");
+		Require(HydraHookD3D12ReadbackCreateRegion(host.queue.Get(), &desc, &region, &capture),
+			"create regional readback");
+		Check(Submit(host, capture, host.queue.Get()) == S_OK, "submit full back buffer for regional copy");
+		host.FinishGpuWork();
+		HYDRAHOOK_D3D12_READBACK_FRAME frame{};
+		Check(HydraHookD3D12ReadbackTryReadLatest(capture, &frame) == S_OK, "poll regional copy");
+		Check(frame.Width == 37 && frame.Height == 16 && frame.RowPitch == 148 &&
+			frame.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "regional copy dimensions and packed pitch");
+		for (UINT y = 0; y < frame.Height; ++y)
+		{
+			for (UINT x = 0; x < frame.Width; ++x)
+			{
+				const auto* pixel = frame.Pixels + y * frame.RowPitch + 4 * x;
+				Check(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 255 && pixel[3] == 255,
+					"nonzero source origin captures the blue bottom half");
+			}
+		}
+		HydraHookD3D12ReadbackReleaseFrame(&frame);
+		Require(HydraHookD3D12ReadbackDestroy(&capture, 2000), "destroy regional capture");
+	}
+
 	void TestBoundedCapture(Host& host, PHYDRAHOOK_D3D12_READBACK& capture)
 	{
 		Check(HydraHookD3D12ReadbackTrySubmit(nullptr, nullptr, host.queue.Get()) == E_INVALIDARG, "submit rejects null session");
@@ -355,6 +388,7 @@ int main()
 	Host host;
 	PHYDRAHOOK_D3D12_READBACK capture = nullptr;
 	TestBoundedCapture(host, capture);
+	TestRegionCapture(host);
 	TestOverlayFrames(host);
 	TestSwapChainReplacement(host, capture);
 	TestResize(host, capture);

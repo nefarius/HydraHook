@@ -9,6 +9,8 @@
 
 The worker honors the D3D12 footprint row pitch and publishes tightly packed native rows in RGBA8 UNORM, BGRA8 UNORM, RGB10A2 UNORM, or RGBA16 FLOAT. The layout alone does not identify the swap chain’s color space. The diagnostic PPM quantizes RGB10A2 channels directly and treats RGBA16 FLOAT as linear, encoding to sRGB and clipping above SDR white. Accurate HDR conversion for the vision pipeline still requires color-space identification and validation. [D3D12 readback footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
 
+Use `HydraHookD3D12ReadbackCreateRegion` when the consumer needs only part of the back buffer. Locksmith passes a rectangle that covers its calibrated plate and pick-counter probes. Frame dimensions and row pitch describe the rectangle. The consumer retains the rectangle origin for screen coordinates.
+
 ## Synthetic host
 
 `HydraHookD3D12CaptureTests` creates a hidden window, a WARP device, and a flip-model swap chain on a known direct queue. It blocks GPU advancement with a queue fence while filling the ring, tests a timed-out close, and releases the gate only after the submissions return. Red and blue test bands at nonaligned pixel widths exercise row padding, color order, and orientation. A green draw submitted after capture verifies that a later overlay does not appear in the readback. The host also exercises repeated BGRA resize and restart, queue mismatch, a slow consumer, frame ownership after session destruction, and forced device removal. [D3D12 device removal](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device5-removedevice)

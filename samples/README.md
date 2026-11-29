@@ -26,6 +26,8 @@ This folder contains sample libraries that demonstrate how to render custom cont
 | [HydraHook-LocksmithLab](HydraHook-LocksmithLab/) | Offline solver lab that reads positions and the highlighted plate in the calibrated four- through seven-plate layouts and solves puzzles with a supplied action table |
 | [HydraHook-Locksmith](HydraHook-Locksmith/) | x64 D3D12 overlay for calibrated Gothic 1 Remake locks. It uses a supplied action table or learns effects from observed taps when `Locksmith-profile.txt` is absent |
 
+Locksmith reads only the calibrated plate and pick-counter region during live capture. The [performance audit](../docs/performance.md) describes the idle paths in Locksmith, OpenCV, ImGui, FPS, and DirectXTK.
+
 Locksmith and OpenCV use the [public D3D12 readback API](../docs/locksmith/frame-capture.md), which is exercised by a synthetic WARP host. OpenCV polls HUD input so its DLL can be ejected and reloaded at runtime.
 
 The D3D12 samples check the current back buffer’s queue before submitting work. If a swap chain uses multiple queues, a sample submits only on frames that match its initialized queue.

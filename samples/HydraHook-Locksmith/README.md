@@ -1,6 +1,6 @@
 # HydraHook-Locksmith
 
-The overlay uses four fenced D3D12 frame slots. CPU readback polling runs outside the overlay session lock. The hint panel sizes its background to fit all three lines. The `Locksmith D3D12 overlay draws` log line reports [submission and skip counts](../README.md#samples) every 256 recorded outcomes.
+The overlay uses four fenced D3D12 frame slots. CPU readback polling runs outside the overlay session lock. Live capture reads a 500×610 rectangle around the lock and pick counter at the original cadence. The hint panel sizes its background to fit all three lines. The `Locksmith D3D12 overlay draws` log line reports [submission and skip counts](../README.md#samples) every 256 recorded outcomes.
 
 Locksmith is a visual assistant for the Gothic 1 Remake lockpicking minigame. It includes an x64 D3D12 overlay and a [command-line lab](../HydraHook-LocksmithLab/) that share a C++23 solver and calibrated screenshot recognition. The [public D3D12 readback API](../../docs/locksmith/frame-capture.md) passed synthetic WARP tests and a live one-shot capture of a Gothic lock.
 

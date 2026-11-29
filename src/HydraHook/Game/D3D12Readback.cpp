@@ -60,6 +60,9 @@ struct _HYDRAHOOK_D3D12_READBACK
 	ComPtr<ID3D12Fence> fence;
 	std::array<Slot, 3> slots;
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+	D3D12_BOX region{};
+	UINT64 sourceWidth = 0;
+	UINT sourceHeight = 0;
 	UINT64 readbackBytes = 0;
 	UINT rowBytes = 0;
 	UINT64 lastFence = 0;
@@ -68,14 +71,36 @@ struct _HYDRAHOOK_D3D12_READBACK
 	std::mutex mutex;
 };
 
-HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(ID3D12CommandQueue* Queue,
-    const D3D12_RESOURCE_DESC* SourceDesc, PHYDRAHOOK_D3D12_READBACK* Readback)
+static HRESULT CreateReadback(ID3D12CommandQueue* Queue, const D3D12_RESOURCE_DESC* SourceDesc,
+	const RECT* SourceRect, PHYDRAHOOK_D3D12_READBACK* Readback)
 {
 	if (!Readback)
 		return E_POINTER;
 	*Readback = nullptr;
 	if (!SourceDesc || !Queue || Queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
 		return E_INVALIDARG;
+
+	const auto& desc = *SourceDesc;
+	const auto pixelSize = PixelSize(desc.Format);
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || pixelSize == 0)
+		return DXGI_ERROR_UNSUPPORTED;
+	if (desc.Width == 0 || desc.Width > (std::numeric_limits<UINT>::max)() || desc.Height == 0)
+		return E_INVALIDARG;
+
+	D3D12_BOX region{0, 0, 0, static_cast<UINT>(desc.Width), desc.Height, 1};
+	if (SourceRect)
+	{
+		const auto& rect = *SourceRect;
+		if (rect.left < 0 || rect.top < 0 || rect.right <= rect.left || rect.bottom <= rect.top ||
+			static_cast<UINT64>(rect.right) > desc.Width || static_cast<UINT>(rect.bottom) > desc.Height)
+			return E_INVALIDARG;
+		region = {static_cast<UINT>(rect.left), static_cast<UINT>(rect.top), 0,
+			static_cast<UINT>(rect.right), static_cast<UINT>(rect.bottom), 1};
+	}
+	auto copyDesc = desc;
+	copyDesc.Width = region.right - region.left;
+	copyDesc.Height = region.bottom - region.top;
 
 	std::unique_ptr<_HYDRAHOOK_D3D12_READBACK> state(new (std::nothrow) _HYDRAHOOK_D3D12_READBACK);
 	if (!state)
@@ -93,17 +118,14 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(ID3D12CommandQueue* Queue,
 	if (state->device->GetNodeCount() != 1)
 		return DXGI_ERROR_UNSUPPORTED;
 
-	const auto& desc = *SourceDesc;
-	const auto pixelSize = PixelSize(desc.Format);
-	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
-		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || pixelSize == 0)
-		return DXGI_ERROR_UNSUPPORTED;
-
+	state->region = region;
+	state->sourceWidth = desc.Width;
+	state->sourceHeight = desc.Height;
 	UINT rows = 0;
 	UINT64 rowBytes = 0;
 	state->device->GetCopyableFootprints(
-		&desc, 0, 1, 0, &state->footprint, &rows, &rowBytes, &state->readbackBytes);
-	if (rows != desc.Height || rowBytes != desc.Width * pixelSize || rowBytes > (std::numeric_limits<UINT>::max)() ||
+		&copyDesc, 0, 1, 0, &state->footprint, &rows, &rowBytes, &state->readbackBytes);
+	if (rows != copyDesc.Height || rowBytes != copyDesc.Width * pixelSize || rowBytes > (std::numeric_limits<UINT>::max)() ||
 		state->readbackBytes > (std::numeric_limits<std::size_t>::max)())
 		return E_INVALIDARG;
 	state->rowBytes = static_cast<UINT>(rowBytes);
@@ -145,6 +167,25 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(ID3D12CommandQueue* Queue,
 	}
 	*Readback = state.release();
 	return S_OK;
+}
+
+HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(ID3D12CommandQueue* Queue,
+	const D3D12_RESOURCE_DESC* SourceDesc, PHYDRAHOOK_D3D12_READBACK* Readback)
+{
+	return CreateReadback(Queue, SourceDesc, nullptr, Readback);
+}
+
+HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreateRegion(ID3D12CommandQueue* Queue,
+	const D3D12_RESOURCE_DESC* SourceDesc, const RECT* SourceRect, PHYDRAHOOK_D3D12_READBACK* Readback)
+{
+	if (!Readback)
+		return E_POINTER;
+	if (!SourceRect)
+	{
+		*Readback = nullptr;
+		return E_INVALIDARG;
+	}
+	return CreateReadback(Queue, SourceDesc, SourceRect, Readback);
 }
 
 HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackDestroy(PHYDRAHOOK_D3D12_READBACK* Readback, DWORD TimeoutMs)
@@ -209,8 +250,8 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 	const auto desc = Source->GetDesc();
 	const auto& footprint = state.footprint.Footprint;
 	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
-		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.Width != footprint.Width ||
-		desc.Height != footprint.Height || desc.Format != footprint.Format)
+		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.Width != state.sourceWidth ||
+		desc.Height != state.sourceHeight || desc.Format != footprint.Format)
 		return DXGI_ERROR_INVALID_CALL;
 
 	ComPtr<IUnknown> sourceDevice;
@@ -239,7 +280,9 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 	dest.pResource = slot->readback.Get();
 	dest.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 	dest.PlacedFootprint = state.footprint;
-	slot->list->CopyTextureRegion(&dest, 0, 0, 0, &source, nullptr);
+	const bool fullFrame = state.region.left == 0 && state.region.top == 0 &&
+		state.region.right == state.sourceWidth && state.region.bottom == state.sourceHeight;
+	slot->list->CopyTextureRegion(&dest, 0, 0, 0, &source, fullFrame ? nullptr : &state.region);
 
 	std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
 	slot->list->ResourceBarrier(1, &barrier);

@@ -111,6 +111,8 @@ flowchart TB
   - **Verified late lookup**. On x64 DXGI binaries matched by the loaded module’s CodeView PDB signature, the engine queries the private swap-chain interface for the current back buffer’s direct queue. The approved signature currently covers build `26100.9818`.
   - **Device-scoped fallback**. Hook `ID3D12CommandQueue::ExecuteCommandLists`; capture `D3D12_COMMAND_LIST_TYPE_DIRECT` device->queue mapping at runtime.
 
+`HydraHookD3D12ReadbackCreateRegion` limits a session to a source rectangle and returns tightly packed pixels for that rectangle. Submission still takes the full back buffer and its verified queue. See [Present-path performance](https://github.com/nefarius/HydraHook/blob/master/docs/performance.md) for the measured Gothic baseline and other hot paths.
+
 The optional [D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12Readback.h) binds an opaque session to a buffer description and a direct queue. It retains submitted buffers until their GPU copies complete and does not own a swap chain. Pre-present submits without waiting. A worker polls and owns each CPU frame until release. Teardown drains the GPU before releasing swap-chain resources.
 
 ### Hook Template
