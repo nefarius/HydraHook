@@ -330,23 +330,26 @@ namespace
 		}
 		Check(reads.load() > 0, "reader consumed the seeded frame before concurrent submits");
 		const int seededReads = reads.load(std::memory_order_relaxed);
+		bool copiedDuringSubmit = false;
 		for (int i = 0; i < 40; ++i)
 		{
 			const auto draw = host.Draw(false);
-			if (Submit(host, capture, host.queue.Get()) == S_OK)
+			const HRESULT submitted = Submit(host, capture, host.queue.Get());
+			if (submitted == S_OK)
 				submits.fetch_add(1);
 			host.FinishGpuWork();
-			if (i == 0)
+			if (submitted == S_OK && !copiedDuringSubmit)
 			{
 				const auto deadline = Clock::now() + 10s;
 				while (reads.load(std::memory_order_relaxed) <= seededReads && Clock::now() < deadline)
 					std::this_thread::sleep_for(1ms);
+				copiedDuringSubmit = reads.load(std::memory_order_relaxed) > seededReads;
 			}
 		}
 		stop.store(true, std::memory_order_relaxed);
 		reader.join();
 		Check(submits.load() > 0, "TrySubmit succeeds while a consumer copies");
-		Check(reads.load() > seededReads, "TryReadLatest copies while Present submits");
+		Check(copiedDuringSubmit, "TryReadLatest copies while Present submits");
 		HYDRAHOOK_D3D12_READBACK_FRAME surviving{};
 		const HRESULT survivingHr = HydraHookD3D12ReadbackTryReadLatest(capture, &surviving);
 		Check((survivingHr == S_OK && surviving.Pixels) || (survivingHr == S_FALSE && !surviving.Pixels),
