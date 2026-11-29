@@ -23,7 +23,7 @@ The fixture is the door in the small cave behind Cavalorn’s hut, as identified
 
 - The same six pins stay in fixed screen locations as their plates slide diagonally. Each moving plate has a row of seven holes. The position is the index of the occupied hole within that row relative to the center. A positive change means the pin occupies a hole farther along the row toward screen-right while the plate itself moves toward screen-left.
 - At 9 seconds the bottom plate is highlighted in a cool blue-violet color. At 12.75 seconds the third plate is highlighted and the positions are unchanged. The opening positions are `1 1 3 1 0 -2`.
-- A centered pin visibly rises and shows a red cap. The recording does not reach the all-centered state or show a successful unlock, so the exact completion sequence is still unknown. The lab uses all-centered as the fixture goal, consistent with the community reports above.
+- A centered pin visibly rises and shows a red cap. The separate unlock clip confirms the all-centered goal for this door.
 - Near 62.5 seconds both the first and sixth pins are at the negative boundary. The pick count falls from 22 to 21 by 65 seconds and the positions persist. The count falls again, from 21 to 20, near 94.5 seconds while the positions persist. These observations establish persistence for both breakages in this session. The exact triggering inputs, linked-only boundary behavior, and effects of different training tiers remain unverified.
 - The calibrated hole positions are enough to read the pin indices in settled frames. The recording supplies no verified static indicator for link direction or adjacency. The action table below comes from before/after movement rather than a single screenshot.
 
@@ -40,4 +40,8 @@ The signed offsets are changes in pin index, in top-to-bottom order. Both direct
 | 5 | `0 0 0 0 +1 0` | 34.25 → 34.75 | 24.25 → 24.75 |
 | 6 | `0 0 0 +1 -1 +1` | 29.25 → 30.25 | 91.00 → 91.75 |
 
-Moving plate 2 moves plate 1 while leaving plate 6 in place. Moving plate 1 directly moves plate 6. This is evidence of a directed, non-transitive effect for this door. The [recorded puzzle input](../../tests/Locksmith/fixtures/recorded-six-plate-door.txt) supplies exactly these offsets. It models a boundary crossing as an atomic rejection, which is consistent with the references but still needs a controlled linked-only boundary test. The independent fixture replay reaches the proposed all-centered goal in 21 moves. Verification inside the game is still pending.
+Moving plate 2 moves plate 1 while leaving plate 6 in place. Moving plate 1 directly moves plate 6. This is evidence of a directed, non-transitive effect for this door. The [recorded puzzle input](../../tests/Locksmith/fixtures/recorded-six-plate-door.txt) supplies exactly these offsets. It models a boundary crossing as an atomic rejection, which is consistent with the references but still needs a controlled linked-only boundary test.
+
+## Successful unlock
+
+The player followed the 21-move sequence on build CL 176207 at lockpicking rank II and supplied screenshots at intermediate checkpoints. In the final clip at 6.50 seconds, plate 6 is highlighted and the pin positions are `0 0 0 1 -1 1`. The final D tap on plate 6 applies `0 0 0 -1 +1 -1`. At 7.60 seconds, all six pins are centered with raised red caps, and the plate highlight is gone. The minigame closes by 9.50 seconds, and the door is open at 14.50 seconds. The clip shows one successful attempt for this fixture.

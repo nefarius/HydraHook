@@ -7,19 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lab", type=Path, help="path to the built Locksmith Lab")
-    parser.add_argument("recording", type=Path, help="path to the local 1080p source recording")
-    args = parser.parse_args()
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        parser.error("ffmpeg is required to extract the test frames")
-
-    lab = args.lab.resolve()
-    fixtures = Path(__file__).resolve().parent / "fixtures"
-    transcript = fixtures / "recorded-six-plate-frames.tsv"
-    puzzle = fixtures / "recorded-six-plate-door.txt"
+def verify_frames(ffmpeg, lab, recording, transcript, puzzle, solutions):
     entries = [
         line.split("\t")
         for line in transcript.read_text(encoding="utf-8").splitlines()
@@ -39,13 +27,13 @@ def main():
             image.unlink(missing_ok=True)
             subprocess.run(
                 [ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-ss", time, "-i",
-                 str(args.recording.resolve()), "-frames:v", "1", "-c:v", "ppm", str(image)],
+                 str(recording.resolve()), "-frames:v", "1", "-c:v", "ppm", str(image)],
                 check=True,
             )
             if not image.is_file():
                 raise SystemExit(f"{time}s: recording has no frame at this timestamp")
             command = [str(lab), "--image", str(image)]
-            if time == "9.00":
+            if time in solutions:
                 command.extend(("--puzzle", str(puzzle)))
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             lines = result.stdout.splitlines()
@@ -55,8 +43,8 @@ def main():
                 exit_code = 5
             else:
                 expected = [f"Positions: {positions}", f"Selected plate: {selected}"]
-                if time == "9.00":
-                    expected.append("Verified solution (21 moves)")
+                if time in solutions:
+                    expected.extend(solutions[time])
                 exit_code = 0
                 current = tuple(map(int, positions.split()))
                 if actions:
@@ -72,9 +60,36 @@ def main():
             if result.returncode != exit_code or any(line not in lines for line in expected):
                 raise SystemExit(f"{time}s: expected {expected} with exit {exit_code}\n"
                                  f"Actual output (exit {result.returncode}):\n{result.stdout}{result.stderr}")
-    if measured != offsets.keys():
+    return len(entries), measured, set(offsets)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lab", type=Path, help="path to the built Locksmith Lab")
+    parser.add_argument("recording", type=Path, help="path to the local 1080p source recording")
+    parser.add_argument("--unlock-recording", type=Path, help="path to the local clip showing the final move")
+    args = parser.parse_args()
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        parser.error("ffmpeg is required to extract the test frames")
+
+    lab = args.lab.resolve()
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    puzzle = fixtures / "recorded-six-plate-door.txt"
+    count, measured, offsets = verify_frames(
+        ffmpeg, lab, args.recording, fixtures / "recorded-six-plate-frames.tsv", puzzle,
+        {"9.00": ["Verified solution (21 moves)"]},
+    )
+    if measured != offsets:
         raise SystemExit("The recording transcript must cover every supplied action")
-    print(f"Verified {len(entries)} frames, {len(measured)} recorded moves, and the 21-move opening-state solution")
+    print(f"Verified {count} frames, {len(measured)} recorded moves, and the 21-move opening-state solution")
+
+    if args.unlock_recording:
+        count, _, _ = verify_frames(
+            ffmpeg, lab, args.unlock_recording, fixtures / "recorded-six-plate-unlock.tsv", puzzle,
+            {"6.50": ["Verified solution (1 move)", "p6-minus"], "7.60": ["Verified solution (0 moves)"]},
+        )
+        print(f"Verified {count} unlock frames, the final move, and the completed state")
 
 
 if __name__ == "__main__":

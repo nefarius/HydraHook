@@ -6,7 +6,6 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
-#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -98,7 +97,7 @@ namespace
 		return puzzle;
 	}
 
-	int Run(const std::filesystem::path& path, const std::optional<locksmith::State>& observed = {})
+	int Run(const std::filesystem::path& path, const locksmith::vision::Reading* observed = nullptr)
 	{
 		try
 		{
@@ -108,7 +107,14 @@ namespace
 
 			auto puzzle = ReadPuzzle(input);
 			if (observed)
-				puzzle.initial = *observed;
+			{
+				puzzle.initial = observed->positions;
+				if (!observed->selected && puzzle.initial != puzzle.topology.goal)
+				{
+					std::cout << "Waiting for a highlighted plate\n";
+					return 5;
+				}
+			}
 			const auto started = std::chrono::steady_clock::now();
 			const auto result = locksmith::Solve(puzzle.topology, puzzle.initial);
 			const auto duration = std::chrono::duration<double, std::milli>(
@@ -120,7 +126,8 @@ namespace
 			case locksmith::SolveStatus::Solved:
 				if (!locksmith::VerifySolution(puzzle.topology, puzzle.initial, result.moves))
 					throw std::runtime_error("solution failed replay");
-				std::cout << "Verified solution (" << result.moves.size() << " moves)\n";
+				std::cout << "Verified solution (" << result.moves.size()
+					<< (result.moves.size() == 1 ? " move)\n" : " moves)\n");
 				for (const auto action : result.moves)
 					std::cout << puzzle.actionNames[action] << '\n';
 				return 0;
@@ -174,12 +181,7 @@ namespace
 
 			if (puzzlePath.empty())
 				return 0;
-			if (!reading.selected)
-			{
-				std::cout << "Waiting for a highlighted plate\n";
-				return 5;
-			}
-			return Run(puzzlePath, reading.positions);
+			return Run(puzzlePath, &reading);
 		}
 		catch (const std::runtime_error& error)
 		{

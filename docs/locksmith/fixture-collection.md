@@ -25,4 +25,6 @@ Run the local regression with Python 3.10 or later and FFmpeg on PATH. It extrac
 python tests/Locksmith/verify_recording.py bin/x64/HydraHook-LocksmithLab.exe path/to/recording.mkv
 ```
 
+Pass `--unlock-recording path/to/unlock.mkv` to also check the clip showing the final move and the door opening. The SHA-256 of that clip is `ef925b6834d169588ffdc5aa7313a78ee1e9ad57a6062e09c9b2e462071cbf29`.
+
 For additional recordings, extract stable frames by timestamp and annotate each at native size. Track fixtures for a given lock separately until a second lock can be used to test calibration generalization.
