@@ -34,7 +34,6 @@ SOFTWARE.
 #include <HydraHook/Engine/HydraHookCore.h>
 
 #include <opencv2/core.hpp>
-#include <opencv2/imgproc.hpp>
 
 #include "../common/RgbReadback.h"
 #include <wrl/client.h>
@@ -51,6 +50,7 @@ SOFTWARE.
 #include <cstddef>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <thread>
 
 #ifdef _WIN64
@@ -125,6 +125,7 @@ struct OpenCVContext
 
 	std::mutex resultsMutex;
 	PerceptionResults results;
+	bool resultsFromD3D12 = false;
 	PerceptionState perception;
 
 	std::atomic<bool> workerRunning{ false };
@@ -229,6 +230,7 @@ static void WorkerThreadProc(OpenCVContext* ctx)
 	{
 		cv::Mat frame;
 		hydrahook::samples::ReadbackFrame readback;
+		std::optional<UINT64> frameGeneration;
 		{
 			std::unique_lock<std::mutex> lock(pending.mutex);
 			pending.cv.wait(lock, [&]
@@ -280,7 +282,9 @@ static void WorkerThreadProc(OpenCVContext* ctx)
 				else if (pending.readback && ReadbackClock::now() >= pending.retryPoll)
 				{
 					const HRESULT hr = HydraHookD3D12ReadbackTryReadLatest(pending.readback, &readback);
-					if (hr == E_OUTOFMEMORY)
+					if (hr == S_OK)
+						frameGeneration = pending.generation;
+					else if (hr == E_OUTOFMEMORY)
 						pending.retryPoll = ReadbackClock::now() + 100ms;
 					else if (FAILED(hr))
 					{
@@ -295,21 +299,44 @@ static void WorkerThreadProc(OpenCVContext* ctx)
 				}
 			}
 		}
-		if (readback.Pixels)
+		if (frameGeneration)
 		{
-			auto rgb = hydrahook::samples::ToRgb8(readback);
-			const cv::Mat view(static_cast<int>(readback.Height), static_cast<int>(readback.Width), CV_8UC3, rgb.data());
-			cv::cvtColor(view, frame, cv::COLOR_RGB2BGR);
-		}
-		if (!frame.empty())
-		{
-			PerceptionResults out;
-			RunPerceptionPipeline(ctx->perception, frame, out);
+			try
 			{
-				std::lock_guard<std::mutex> lock(ctx->resultsMutex);
-				ctx->results = out;
+				frame.create(static_cast<int>(readback.Height), static_cast<int>(readback.Width), CV_8UC3);
+				hydrahook::samples::CopyRgb8(readback, frame.data, frame.step[0], true);
+			}
+			catch (const std::bad_alloc&)
+			{
+				frame.release();
+			}
+			catch (const cv::Exception&)
+			{
+				frame.release();
+			}
+			if (frame.empty())
+			{
+				std::lock_guard lock(pending.mutex);
+				if (*frameGeneration == pending.generation)
+					pending.retryPoll = ReadbackClock::now() + 100ms;
+				continue;
 			}
 		}
+		if (frame.empty())
+			continue;
+
+		PerceptionResults out;
+		RunPerceptionPipeline(ctx->perception, frame, out);
+		std::unique_lock lock(pending.mutex, std::defer_lock);
+		if (frameGeneration)
+		{
+			lock.lock();
+			if (*frameGeneration != pending.generation)
+				continue;
+		}
+		std::lock_guard resultsLock(ctx->resultsMutex);
+		ctx->results = std::move(out);
+		ctx->resultsFromD3D12 = frameGeneration.has_value();
 	}
 }
 
@@ -846,6 +873,12 @@ static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs)
 	// The caller has already drained overlay work.
 	pending.overlaySource.Reset();
 	pending.overlayFence.Reset();
+	std::lock_guard resultsLock(ctx.resultsMutex);
+	if (ctx.resultsFromD3D12)
+	{
+		ctx.results = {};
+		ctx.resultsFromD3D12 = false;
+	}
 	return true;
 }
 
@@ -864,7 +897,7 @@ static bool D3D12_WaitForGpu(OpenCVContext& ctx, DWORD timeoutMs)
 	if (!d.pFence || !d.hFenceEvent)
 		return true;
 	if (d.fenceSignalFailed && !D3D12_SignalOverlay(d))
-		return false;
+		return d.pFence->GetCompletedValue() == UINT64_MAX;
 	if (d.fenceLastSignaledValue == 0)
 		return true;
 
@@ -879,12 +912,12 @@ static bool D3D12_WaitForGpu(OpenCVContext& ctx, DWORD timeoutMs)
 	if (FAILED(d.pFence->SetEventOnCompletion(fence, d.hFenceEvent)))
 	{
 		const UINT64 afterFail = d.pFence->GetCompletedValue();
-		return afterFail != UINT64_MAX && afterFail >= fence;
+		return afterFail >= fence;
 	}
 
 	const DWORD wait = WaitForSingleObject(d.hFenceEvent, timeoutMs);
 	const UINT64 after = d.pFence->GetCompletedValue();
-	return wait == WAIT_OBJECT_0 && after != UINT64_MAX && after >= fence;
+	return after == UINT64_MAX || (wait == WAIT_OBJECT_0 && after >= fence);
 }
 
 static void D3D12_CleanupInitResources(OpenCVContext& ctx)
@@ -1140,7 +1173,7 @@ static void EvtHydraHookD3D12PrePresent(
 	}
 #endif
 
-	if (!D3D12_WaitForGpu(ctx, 0))
+	if (!D3D12_WaitForGpu(ctx, 0) || FAILED(d.pDevice->GetDeviceRemovedReason()))
 		return;
 	if (!d.pCommandList && !D3D12_CreateCommandList(d))
 		return;

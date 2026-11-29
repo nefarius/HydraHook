@@ -300,12 +300,14 @@ namespace
 						generation = s->generation;
 						if (status == S_OK)
 						{
-							LARGE_INTEGER frequency{}, nowQpc{};
+							// MSVC steady_clock uses the same QPC epoch. Convert the
+							// submission counter directly without resampling either clock.
+							LARGE_INTEGER frequency{};
 							QueryPerformanceFrequency(&frequency);
-							QueryPerformanceCounter(&nowQpc);
-							const auto age = std::chrono::duration<double>(
-								static_cast<double>(nowQpc.QuadPart - frame.TimestampQpc) / static_cast<double>(frequency.QuadPart));
-							frameTime = Clock::now() - std::chrono::duration_cast<Clock::duration>(age);
+							const auto seconds = std::chrono::seconds(frame.TimestampQpc / frequency.QuadPart);
+							const auto fraction = std::chrono::duration<double>(
+								static_cast<double>(frame.TimestampQpc % frequency.QuadPart) / static_cast<double>(frequency.QuadPart));
+							frameTime = Clock::time_point(seconds + std::chrono::duration_cast<Clock::duration>(fraction));
 							while (eventCount < s->keyCount && s->keys[eventCount].time <= frameTime)
 							{
 								events[eventCount] = s->keys[eventCount];

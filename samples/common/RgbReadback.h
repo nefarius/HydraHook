@@ -2,6 +2,7 @@
 
 #include <HydraHook/Engine/HydraHookD3D12Readback.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -34,13 +35,15 @@ namespace hydrahook::samples
 		}
 	}
 
-	inline std::vector<std::uint8_t> ToRgb8(const HYDRAHOOK_D3D12_READBACK_FRAME& frame)
+	inline void CopyRgb8(const HYDRAHOOK_D3D12_READBACK_FRAME& frame, std::uint8_t* destination,
+		std::size_t rowStride, bool bgr = false)
 	{
 		const bool bgra = frame.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
-		std::vector<unsigned char> rgb(static_cast<std::size_t>(frame.Width) * 3 * frame.Height);
+		const unsigned red = bgr ? 2 : 0;
+		const unsigned blue = bgr ? 0 : 2;
 		for (UINT y = 0; y < frame.Height; ++y)
 		{
-			auto* row = rgb.data() + static_cast<std::size_t>(y) * frame.Width * 3;
+			auto* row = destination + static_cast<std::size_t>(y) * rowStride;
 			const auto* source = frame.Pixels + static_cast<std::size_t>(y) * frame.RowPitch;
 			for (UINT x = 0; x < frame.Width; ++x)
 			{
@@ -51,7 +54,7 @@ namespace hydrahook::samples
 					for (unsigned channel = 0; channel < 3; ++channel)
 					{
 						const auto component = (packed >> (10 * channel)) & 1023;
-						row[x * 3 + channel] = static_cast<unsigned char>((component * 255 + 511) / 1023);
+						row[x * 3 + (bgr ? 2 - channel : channel)] = static_cast<unsigned char>((component * 255 + 511) / 1023);
 					}
 				}
 				else if (frame.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
@@ -59,16 +62,23 @@ namespace hydrahook::samples
 					std::uint16_t rgba[4];
 					std::memcpy(rgba, source + x * 8, sizeof(rgba));
 					for (unsigned channel = 0; channel < 3; ++channel)
-						row[x * 3 + channel] = detail::LinearHalfToSrgb(rgba[channel]);
+						row[x * 3 + (bgr ? 2 - channel : channel)] = detail::LinearHalfToSrgb(rgba[channel]);
 				}
 				else
 				{
-					row[x * 3] = source[x * 4 + (bgra ? 2 : 0)];
+					row[x * 3 + red] = source[x * 4 + (bgra ? 2 : 0)];
 					row[x * 3 + 1] = source[x * 4 + 1];
-					row[x * 3 + 2] = source[x * 4 + (bgra ? 0 : 2)];
+					row[x * 3 + blue] = source[x * 4 + (bgra ? 0 : 2)];
 				}
 			}
 		}
+	}
+
+	inline std::vector<std::uint8_t> ToRgb8(const HYDRAHOOK_D3D12_READBACK_FRAME& frame)
+	{
+		const auto stride = static_cast<std::size_t>(frame.Width) * 3;
+		std::vector<std::uint8_t> rgb(stride * frame.Height);
+		CopyRgb8(frame, rgb.data(), stride);
 		return rgb;
 	}
 }
