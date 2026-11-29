@@ -53,8 +53,8 @@ struct _HYDRAHOOK_D3D12_READBACK
 		LONGLONG timestampQpc = 0;
 	};
 
-	ComPtr<IDXGISwapChain3> swapChain;
 	ComPtr<ID3D12Device> device;
+	ComPtr<IUnknown> deviceIdentity;
 	ComPtr<ID3D12CommandQueue> queue;
 	ComPtr<IUnknown> queueIdentity;
 	ComPtr<ID3D12Fence> fence;
@@ -68,49 +68,32 @@ struct _HYDRAHOOK_D3D12_READBACK
 	std::mutex mutex;
 };
 
-HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(IDXGISwapChain3* SwapChain,
-    ID3D12CommandQueue* Queue, PHYDRAHOOK_D3D12_READBACK* Readback)
+HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(ID3D12CommandQueue* Queue,
+    const D3D12_RESOURCE_DESC* SourceDesc, PHYDRAHOOK_D3D12_READBACK* Readback)
 {
 	if (!Readback)
 		return E_POINTER;
 	*Readback = nullptr;
-	if (!SwapChain || !Queue || Queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+	if (!SourceDesc || !Queue || Queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
 		return E_INVALIDARG;
 
 	std::unique_ptr<_HYDRAHOOK_D3D12_READBACK> state(new (std::nothrow) _HYDRAHOOK_D3D12_READBACK);
 	if (!state)
 		return E_OUTOFMEMORY;
-	state->swapChain = SwapChain;
 	state->queue = Queue;
 	HRESULT hr = state->queue.As(&state->queueIdentity);
 	if (FAILED(hr))
 		return hr;
-	hr = SwapChain->GetDevice(IID_PPV_ARGS(&state->device));
+	hr = Queue->GetDevice(IID_PPV_ARGS(&state->device));
 	if (FAILED(hr))
 		return hr;
-
-	ComPtr<ID3D12Device> queueDevice;
-	hr = Queue->GetDevice(IID_PPV_ARGS(&queueDevice));
+	hr = state->device.As(&state->deviceIdentity);
 	if (FAILED(hr))
 		return hr;
-	ComPtr<IUnknown> queueDeviceIdentity;
-	ComPtr<IUnknown> swapChainDeviceIdentity;
-	hr = queueDevice.As(&queueDeviceIdentity);
-	if (FAILED(hr))
-		return hr;
-	hr = state->device.As(&swapChainDeviceIdentity);
-	if (FAILED(hr))
-		return hr;
-	if (queueDeviceIdentity.Get() != swapChainDeviceIdentity.Get())
-		return E_INVALIDARG;
 	if (state->device->GetNodeCount() != 1)
 		return DXGI_ERROR_UNSUPPORTED;
 
-	ComPtr<ID3D12Resource> backBuffer;
-	hr = SwapChain->GetBuffer(SwapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&backBuffer));
-	if (FAILED(hr))
-		return hr;
-	const auto desc = backBuffer->GetDesc();
+	const auto& desc = *SourceDesc;
 	const auto pixelSize = PixelSize(desc.Format);
 	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
 		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || pixelSize == 0)
@@ -198,9 +181,9 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackDestroy(PHYDRAHOOK_D3D12_READBACK* R
 }
 
 HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK Readback,
-    ID3D12CommandQueue* CurrentQueue)
+    ID3D12Resource* Source, ID3D12CommandQueue* CurrentQueue)
 {
-	if (!Readback || !CurrentQueue)
+	if (!Readback || !Source || !CurrentQueue)
 		return E_INVALIDARG;
 
 	auto& state = *Readback;
@@ -223,15 +206,19 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 	if (slot == state.slots.end())
 		return S_FALSE;
 
-	ComPtr<ID3D12Resource> backBuffer;
-	HRESULT hr = state.swapChain->GetBuffer(state.swapChain->GetCurrentBackBufferIndex(),
-		IID_PPV_ARGS(&backBuffer));
+	const auto desc = Source->GetDesc();
+	const auto& footprint = state.footprint.Footprint;
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count != 1 ||
+		desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.Width != footprint.Width ||
+		desc.Height != footprint.Height || desc.Format != footprint.Format)
+		return DXGI_ERROR_INVALID_CALL;
+
+	ComPtr<IUnknown> sourceDevice;
+	HRESULT hr = Source->GetDevice(IID_PPV_ARGS(&sourceDevice));
 	if (FAILED(hr))
 		return hr;
-	const auto desc = backBuffer->GetDesc();
-	const auto& footprint = state.footprint.Footprint;
-	if (desc.Width != footprint.Width || desc.Height != footprint.Height || desc.Format != footprint.Format)
-		return DXGI_ERROR_INVALID_CALL;
+	if (sourceDevice.Get() != state.deviceIdentity.Get())
+		return E_INVALIDARG;
 
 	hr = slot->allocator->Reset();
 	if (FAILED(hr))
@@ -242,11 +229,11 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 
 	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Transition = {backBuffer.Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE};
+	barrier.Transition = {Source, 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE};
 	slot->list->ResourceBarrier(1, &barrier);
 
 	D3D12_TEXTURE_COPY_LOCATION source{};
-	source.pResource = backBuffer.Get();
+	source.pResource = Source;
 	source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 	D3D12_TEXTURE_COPY_LOCATION dest{};
 	dest.pResource = slot->readback.Get();
@@ -260,7 +247,7 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 	if (FAILED(hr))
 		return hr;
 
-	slot->source = std::move(backBuffer);
+	slot->source = Source;
 	slot->fenceValue = ++state.lastFence;
 	slot->id = state.nextFrameId++;
 	LARGE_INTEGER timestamp{};
@@ -293,9 +280,12 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTryReadLatest(PHYDRAHOOK_D3D12_READB
 	_HYDRAHOOK_D3D12_READBACK::Slot* newest = nullptr;
 	for (auto& slot : state.slots)
 	{
-		if (slot.fenceValue != 0 && slot.fenceValue <= completed &&
-			(!newest || slot.fenceValue > newest->fenceValue))
-			newest = &slot;
+		if (slot.fenceValue != 0 && slot.fenceValue <= completed)
+		{
+			slot.source.Reset();
+			if (!newest || slot.fenceValue > newest->fenceValue)
+				newest = &slot;
+		}
 	}
 	if (!newest)
 		return S_FALSE;
@@ -322,10 +312,7 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTryReadLatest(PHYDRAHOOK_D3D12_READB
 	for (auto& slot : state.slots)
 	{
 		if (slot.fenceValue != 0 && slot.fenceValue <= completed)
-		{
-			slot.source.Reset();
 			slot.fenceValue = 0;
-		}
 	}
 	*Frame = {footprint.Width, footprint.Height, state.rowBytes, footprint.Format,
 		newest->id, newest->timestampQpc, pixels.release()};

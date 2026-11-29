@@ -7,7 +7,7 @@ Direct3D 11 and Direct3D 12 sample that reads the back buffer asynchronously and
 > [!CAUTION]
 > This sample is still rough around the edges and has not been tested with many games. Use it on games you own.
 
-The sample copies D3D11 frames through staging textures. On D3D12 it uses the [public readback API](../../docs/locksmith/frame-capture.md) to submit copies before drawing, then polls and converts the completed frames on its worker. D3D12 work is submitted only when the current buffer’s presentation queue is verified. The worker:
+The sample copies D3D11 frames through staging textures. On D3D12 it uses the [public readback API](../../docs/locksmith/frame-capture.md) to submit copies before drawing, then polls and converts the completed frames on its worker. The worker allocates readback sessions from a buffer description and retries temporary allocation failures. D3D12 work is submitted only when the current buffer’s presentation queue is verified. The worker:
 
 - detects features with ORB
 - tracks them with Lucas-Kanade optical flow

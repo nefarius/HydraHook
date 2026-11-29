@@ -2,8 +2,8 @@
 
 [The public D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12Readback.h) reads the active back buffer of one swap chain on a single-node D3D12 device. The caller supplies the direct queue that owns the current buffer. HydraHook can provide the exact queue through `HydraHookEngineGetVerifiedD3D12CommandQueue` on supported builds or when it observed the association.
 
-1. Call `HydraHookD3D12ReadbackCreate` while no submit or poll calls are active. The session allocates three readbacks, command allocators, and command lists for the current back-buffer description.
-2. Call `HydraHookD3D12ReadbackTrySubmit` in pre-present before any overlay draw. It checks the supplied queue against the session’s queue, records a copy, restores PRESENT, and signals its fence. It skips a busy ring without waiting for the GPU. The caller decides when to request each frame.
+1. Call `HydraHookD3D12ReadbackCreate` while no submit or poll calls are active. The session allocates three readbacks, command allocators, and command lists for the supplied back-buffer description and queue. The session owns no swap chain.
+2. Call `HydraHookD3D12ReadbackTrySubmit` in pre-present before any overlay draw, passing the current back-buffer resource. It checks the supplied queue against the session’s queue, records a copy, restores PRESENT, and signals its fence. It skips a busy ring without waiting for the GPU. The caller decides when to request each frame.
 3. Call `HydraHookD3D12ReadbackTryReadLatest` on a consumer thread. It returns the newest completed frame in owned CPU memory and drops older completed frames. Release each result with `HydraHookD3D12ReadbackReleaseFrame`, even if the session has already been destroyed.
 4. Quiesce both paths and call `HydraHookD3D12ReadbackDestroy` before resize or unload. After a timeout the session stays valid so the caller can finish draining it. A pre-resize callback can defer via `HydraHookEngineDeferD3D12Resize`.
 

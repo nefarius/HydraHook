@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-/** @brief Opaque readback session bound to a swap chain and direct command queue. */
+/** @brief Opaque readback session bound to a buffer description and direct command queue. */
 typedef struct _HYDRAHOOK_D3D12_READBACK* PHYDRAHOOK_D3D12_READBACK;
 
 /**
@@ -36,17 +36,17 @@ typedef struct _HYDRAHOOK_D3D12_READBACK_FRAME
 } HYDRAHOOK_D3D12_READBACK_FRAME;
 
 /**
- * @brief Allocates readback buffers for a single-node D3D12 swap chain.
+ * @brief Allocates readback buffers on a single-node D3D12 device.
  *
- * Call outside the Present hot path. The queue must be direct and on the
- * same device. Supported formats are RGBA8, BGRA8, RGB10A2, and RGBA16 float.
- * @param SwapChain Swap chain whose current back buffer will be copied.
+ * Call outside the Present hot path. Supported formats are RGBA8, BGRA8,
+ * RGB10A2, and RGBA16 float.
  * @param Queue Direct queue to which this session is bound.
+ * @param SourceDesc Description of the source buffer, copied during creation.
  * @param Readback Receives the new session or NULL on failure.
  */
 HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(
-    _In_ IDXGISwapChain3* SwapChain,
     _In_ ID3D12CommandQueue* Queue,
+    _In_ const D3D12_RESOURCE_DESC* SourceDesc,
     _Outptr_result_maybenull_ PHYDRAHOOK_D3D12_READBACK* Readback
 );
 
@@ -55,11 +55,15 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreate(
  *
  * Call before drawing overlays, with the buffer in PRESENT state. Supply the
  * actual current buffer's queue, for example from the verified queue accessor.
+ * Source must match the session description and device. The session takes a
+ * reference for submitted copies until the GPU completes and the worker polls.
+ * It does not retain a swap chain.
  * S_FALSE means the queue differs or the readback is busy. The caller controls
  * capture cadence. Do not call for DXGI_PRESENT_TEST.
  */
 HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(
     _In_ PHYDRAHOOK_D3D12_READBACK Readback,
+    _In_ ID3D12Resource* Source,
     _In_ ID3D12CommandQueue* CurrentQueue
 );
 

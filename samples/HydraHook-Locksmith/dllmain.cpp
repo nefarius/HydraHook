@@ -278,7 +278,13 @@ namespace
 								s->queue.Reset();
 								continue;
 							}
-							status = HydraHookD3D12ReadbackCreate(s->chain.Get(), s->queue.Get(), &s->capture);
+							ComPtr<ID3D12Resource> buffer;
+							status = s->chain->GetBuffer(s->chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
+							if (SUCCEEDED(status))
+							{
+								const auto sourceDesc = buffer->GetDesc();
+								status = HydraHookD3D12ReadbackCreate(s->queue.Get(), &sourceDesc, &s->capture);
+							}
 							if (FAILED(status) || !s->overlay.Initialize(*s->chain.Get(), *s->queue.Get()))
 							{
 								s->failed = true;
@@ -490,7 +496,10 @@ namespace
 		const auto now = Clock::now();
 		if (now >= s.nextCapture)
 		{
-			const auto hr = HydraHookD3D12ReadbackTrySubmit(s.capture, observed.Get());
+			ComPtr<ID3D12Resource> buffer;
+			auto hr = s.chain->GetBuffer(s.chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
+			if (SUCCEEDED(hr))
+				hr = HydraHookD3D12ReadbackTrySubmit(s.capture, buffer.Get(), observed.Get());
 			if (FAILED(hr))
 			{
 				StopAuto(s);

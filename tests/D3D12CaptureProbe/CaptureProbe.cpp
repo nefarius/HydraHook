@@ -131,7 +131,13 @@ namespace
 							if (SUCCEEDED(state->chain->GetDesc1(&desc)))
 								HydraHookEngineLogInfo("Capture probe swap chain %ux%u DXGI format %u", desc.Width,
 									desc.Height, static_cast<unsigned>(desc.Format));
-							status = HydraHookD3D12ReadbackCreate(state->chain.Get(), state->queue.Get(), &state->capture);
+							ComPtr<ID3D12Resource> buffer;
+							status = state->chain->GetBuffer(state->chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
+							if (SUCCEEDED(status))
+							{
+								const auto sourceDesc = buffer->GetDesc();
+								status = HydraHookD3D12ReadbackCreate(state->queue.Get(), &sourceDesc, &state->capture);
+							}
 							if (SUCCEEDED(status))
 							{
 								state->initialized = true;
@@ -204,7 +210,10 @@ namespace
 				currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 			if (currentQueue.Get() != probe->queue.Get())
 				return;
-			const HRESULT status = HydraHookD3D12ReadbackTrySubmit(probe->capture, currentQueue.Get());
+			ComPtr<ID3D12Resource> buffer;
+			HRESULT status = probe->chain->GetBuffer(probe->chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
+			if (SUCCEEDED(status))
+				status = HydraHookD3D12ReadbackTrySubmit(probe->capture, buffer.Get(), currentQueue.Get());
 			probe->submitted = status == S_OK;
 			if (FAILED(status))
 			{

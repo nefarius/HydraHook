@@ -44,6 +44,7 @@ namespace
 	struct Host
 	{
 		HWND window = nullptr;
+		ComPtr<IDXGIFactory4> factory;
 		ComPtr<ID3D12Device> device;
 		ComPtr<ID3D12CommandQueue> queue;
 		ComPtr<IDXGISwapChain3> swapChain;
@@ -54,7 +55,6 @@ namespace
 				0, 0, 320, 240, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 			Check(window != nullptr, "hidden host window");
 
-			ComPtr<IDXGIFactory4> factory;
 			ComPtr<IDXGIAdapter> warp;
 			Require(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "DXGI factory");
 			Require(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "WARP adapter");
@@ -64,6 +64,11 @@ namespace
 			queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 			Require(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue)), "present queue");
 
+			CreateSwapChain();
+		}
+
+		void CreateSwapChain()
+		{
 			DXGI_SWAP_CHAIN_DESC1 desc{};
 			desc.Width = 71;
 			desc.Height = 39;
@@ -180,14 +185,31 @@ namespace
 		}
 	}
 
+	HRESULT CreateReadback(const Host& host, PHYDRAHOOK_D3D12_READBACK* capture)
+	{
+		ComPtr<ID3D12Resource> buffer;
+		Require(host.swapChain->GetBuffer(host.swapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)),
+			"get readback source description");
+		const auto desc = buffer->GetDesc();
+		return HydraHookD3D12ReadbackCreate(host.queue.Get(), &desc, capture);
+	}
+
+	HRESULT Submit(const Host& host, PHYDRAHOOK_D3D12_READBACK capture, ID3D12CommandQueue* queue)
+	{
+		ComPtr<ID3D12Resource> buffer;
+		const HRESULT hr = host.swapChain->GetBuffer(host.swapChain->GetCurrentBackBufferIndex(),
+			IID_PPV_ARGS(&buffer));
+		return FAILED(hr) ? hr : HydraHookD3D12ReadbackTrySubmit(capture, buffer.Get(), queue);
+	}
+
 	void TestBoundedCapture(Host& host, PHYDRAHOOK_D3D12_READBACK& capture)
 	{
-		Check(HydraHookD3D12ReadbackTrySubmit(nullptr, host.queue.Get()) == E_INVALIDARG, "submit rejects null session");
-		Require(HydraHookD3D12ReadbackCreate(host.swapChain.Get(), host.queue.Get(), &capture), "initialize capture");
+		Check(HydraHookD3D12ReadbackTrySubmit(nullptr, nullptr, host.queue.Get()) == E_INVALIDARG, "submit rejects null session");
+		Require(CreateReadback(host, &capture), "initialize capture");
 		ComPtr<ID3D12CommandQueue> otherQueue;
 		const auto queueDesc = host.queue->GetDesc();
 		Require(host.device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&otherQueue)), "second queue on same device");
-		Check(HydraHookD3D12ReadbackTrySubmit(capture, otherQueue.Get()) == S_FALSE, "skip a different presentation queue");
+		Check(Submit(host, capture, otherQueue.Get()) == S_FALSE, "skip a different presentation queue");
 		const auto gate = host.MakeFence();
 		Require(host.queue->Wait(gate.Get(), 1), "hold GPU queue");
 		const auto draw = host.Draw(false);
@@ -195,9 +217,9 @@ namespace
 		// All submissions and polling below must return while the GPU cannot advance.
 		for (std::size_t index = 0; index < 3; ++index)
 		{
-			Check(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get()) == S_OK, "submit into a free ring slot");
+			Check(Submit(host, capture, host.queue.Get()) == S_OK, "submit into a free ring slot");
 		}
-		Check(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get()) == S_FALSE, "full ring skips capture");
+		Check(Submit(host, capture, host.queue.Get()) == S_FALSE, "full ring skips capture");
 		HYDRAHOOK_D3D12_READBACK_FRAME unread{};
 		Check(HydraHookD3D12ReadbackTryReadLatest(capture, &unread) == S_FALSE && unread.Id == 0, "pending GPU frames are not mapped");
 		Check(HydraHookD3D12ReadbackDestroy(&capture, 0) == HRESULT_FROM_WIN32(WAIT_TIMEOUT), "close preserves an in-flight generation");
@@ -206,7 +228,7 @@ namespace
 		Require(host.swapChain->Present(0, 0), "present the composited frame");
 		host.FinishGpuWork();
 
-		Check(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get()) == S_FALSE,
+		Check(Submit(host, capture, host.queue.Get()) == S_FALSE,
 			"a slow consumer keeps the completed ring bounded");
 		HYDRAHOOK_D3D12_READBACK_FRAME beforeOverlay{};
 		std::jthread worker([&]
@@ -219,7 +241,7 @@ namespace
 		CheckPattern(beforeOverlay, 71, 39, DXGI_FORMAT_R8G8B8A8_UNORM);
 
 		const auto nextDraw = host.Draw(false);
-		Check(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get()) == S_OK, "submissions resume after the consumer frees slots");
+		Check(Submit(host, capture, host.queue.Get()) == S_OK, "submissions resume after the consumer frees slots");
 		Require(host.swapChain->Present(0, 0), "present the next back buffer");
 		host.FinishGpuWork();
 		HYDRAHOOK_D3D12_READBACK_FRAME next{};
@@ -236,6 +258,27 @@ namespace
 		Check(!next.Pixels && !beforeOverlay.Pixels, "release clears the frame");
 	}
 
+	void TestSwapChainReplacement(Host& host, PHYDRAHOOK_D3D12_READBACK& capture)
+	{
+		Require(CreateReadback(host, &capture), "create readback before replacing the chain");
+		{
+			const auto draw = host.Draw(false);
+			Require(Submit(host, capture, host.queue.Get()), "submit from the original chain");
+			host.FinishGpuWork();
+		}
+		HYDRAHOOK_D3D12_READBACK_FRAME frame{};
+		Check(HydraHookD3D12ReadbackTryReadLatest(capture, &frame) == S_OK, "poll original chain");
+		host.swapChain.Reset();
+		host.CreateSwapChain();
+		{
+			const auto draw = host.Draw(false);
+			Check(Submit(host, capture, host.queue.Get()) == S_OK, "submit from the replacement chain");
+			host.FinishGpuWork();
+		}
+		HydraHookD3D12ReadbackReleaseFrame(&frame);
+		Require(HydraHookD3D12ReadbackDestroy(&capture, 2000), "drain replacement capture");
+	}
+
 	void TestResize(Host& host, PHYDRAHOOK_D3D12_READBACK& capture)
 	{
 		constexpr std::array formats{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -246,9 +289,9 @@ namespace
 			size += 4;
 			Require(HydraHookD3D12ReadbackDestroy(&capture, 2000), "close before resize");
 			Require(host.swapChain->ResizeBuffers(0, size, size - 6, format, 0), "resize buffers");
-			Require(HydraHookD3D12ReadbackCreate(host.swapChain.Get(), host.queue.Get(), &capture), "restart capture after resize");
+			Require(CreateReadback(host, &capture), "restart capture after resize");
 			const auto draw = host.Draw(false);
-			Require(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get()), "submit first frame after resize");
+			Require(Submit(host, capture, host.queue.Get()), "submit first frame after resize");
 			Require(host.swapChain->Present(0, 0), "present resized buffer");
 			host.FinishGpuWork();
 			HYDRAHOOK_D3D12_READBACK_FRAME frame{};
@@ -265,8 +308,8 @@ namespace
 	{
 		ComPtr<ID3D12Device5> removable;
 		Require(host.device.As(&removable), "device removal test interface");
-		Require(HydraHookD3D12ReadbackCreate(host.swapChain.Get(), host.queue.Get(), &capture), "initialize before device removal");
-		Check(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get()) == S_OK, "submit frame before device removal");
+		Require(CreateReadback(host, &capture), "initialize before device removal");
+		Check(Submit(host, capture, host.queue.Get()) == S_OK, "submit frame before device removal");
 		removable->RemoveDevice();
 		const auto deadline = Clock::now() + 10s;
 		while (SUCCEEDED(removable->GetDeviceRemovedReason()) && Clock::now() < deadline)
@@ -274,7 +317,7 @@ namespace
 		Check(FAILED(removable->GetDeviceRemovedReason()), "forced device removal");
 		HYDRAHOOK_D3D12_READBACK_FRAME frame{};
 		Check(FAILED(HydraHookD3D12ReadbackTryReadLatest(capture, &frame)) && frame.Id == 0, "lost device does not publish frames");
-		Check(FAILED(HydraHookD3D12ReadbackTrySubmit(capture, host.queue.Get())), "lost device rejects further captures");
+		Check(FAILED(Submit(host, capture, host.queue.Get())), "lost device rejects further captures");
 		Require(HydraHookD3D12ReadbackDestroy(&capture, 2000), "release capture on device removal");
 	}
 }
@@ -284,6 +327,7 @@ int main()
 	Host host;
 	PHYDRAHOOK_D3D12_READBACK capture = nullptr;
 	TestBoundedCapture(host, capture);
+	TestSwapChainReplacement(host, capture);
 	TestResize(host, capture);
 	TestDeviceRemoval(host, capture);
 	std::puts("D3D12 WARP frame capture tests passed");
