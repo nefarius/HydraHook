@@ -31,7 +31,7 @@ The regional version reduced p95 GPU busy time by 0.37–0.42 ms relative to the
 
 | Path | Work to reduce | Follow-up |
 |---|---|---|
-| Locksmith | The released build copies and converts the full frame up to five times per second, including while the hint is hidden | The regional readback copies 500×610 at the same cadence. Normalized pixel payload falls from 2,073,600 to 305,000 pixels per capture, a reduction of 85.3%. Full-screen lab input still uses the original coordinates |
+| Locksmith | The released build copies and converts the full frame up to five times per second, including while the hint is hidden | The regional readback cuts pixel payload by 85.3%. Adaptive capture reduces idle requests from five per second to one every two seconds. Recognized locks retain the 200 ms interval |
 | OpenCV | F12 hides the HUD after the capture path has run. D3D11 also recreates an RTV and can map and convert staging pixels in Present | Give users a separate perception pause or capture-rate control. In D3D11, keep reusable views where the swap-chain lifecycle permits and skip busy staging slots without flushing or waiting in the callback |
 | ImGui and FPS | The shared D3D12 host checks the verified queue before the visibility check. For visible overlays it waits on one allocator, with an infinite default wait | Share the bounded per-frame allocator ring used by OpenCV and Locksmith. Keep verification for each frame that actually submits work |
 | DirectXTK | D3D11 recreates an RTV and queries the performance-counter frequency every frame | Cache the frequency and evaluate caching the RTV with explicit invalidation before resize or device replacement |
