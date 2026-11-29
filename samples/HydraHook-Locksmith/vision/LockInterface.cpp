@@ -217,7 +217,8 @@ namespace locksmith::vision
 			return {Status::Recognized, PlateRegion, confidence, std::move(positions), selected};
 		}
 
-		Reading ReadFamily(const RgbFrame& frame, std::span<const PlateTrack> outer, std::span<const PlateTrack> inner)
+		Reading ReadFamily(const RgbFrame& frame, std::span<const PlateTrack> outer, std::span<const PlateTrack> inner,
+			bool requireSelection = false)
 		{
 			bool outerMatch = false;
 			auto wide = ReadLayout(frame, outer, &outerMatch);
@@ -227,7 +228,7 @@ namespace locksmith::vision
 			if (narrow.status != Status::Recognized)
 				return wide;
 			// The inner four rows can briefly match while a six-plate lock animates.
-			if (outerMatch || (inner.size() == FourTracks.size() && !narrow.selected))
+			if (outerMatch || (requireSelection && !narrow.selected))
 				return {Status::Ambiguous, PlateRegion, narrow.confidence, {}, {}};
 			return narrow;
 		}
@@ -288,7 +289,7 @@ namespace locksmith::vision
 
 	static Reading ReadGeometry(const RgbFrame& frame)
 	{
-		auto even = ReadFamily(frame, SixTracks, FourTracks);
+		auto even = ReadFamily(frame, SixTracks, FourTracks, true);
 		auto odd = ReadFamily(frame, SevenTracks, FiveTracks);
 		if (even.status == Status::Recognized && odd.status == Status::Recognized)
 			return {Status::Ambiguous, PlateRegion, std::max(even.confidence, odd.confidence), {}, {}};
@@ -297,10 +298,25 @@ namespace locksmith::vision
 		return even;
 	}
 
+	static bool SupportsFrame(const RgbFrame& frame)
+	{
+		return frame.width == CalibratedWidth && frame.height == CalibratedHeight && frame.rowPitch >= CalibratedWidth * 3 &&
+			frame.rowPitch <= frame.pixels.size() / CalibratedHeight;
+	}
+
+	State ReadFourPlateCandidate(const RgbFrame& frame)
+	{
+		if (!SupportsFrame(frame))
+			return {};
+		auto reading = ReadFamily(frame, SixTracks, FourTracks);
+		if (reading.status != Status::Recognized || reading.positions.size() != FourTracks.size())
+			return {};
+		return std::move(reading.positions);
+	}
+
 	Reading ReadLock(const RgbFrame& frame)
 	{
-		if (frame.width != CalibratedWidth || frame.height != CalibratedHeight || frame.rowPitch < CalibratedWidth * 3 ||
-			frame.rowPitch > frame.pixels.size() / CalibratedHeight)
+		if (!SupportsFrame(frame))
 			return {Status::UnsupportedFrame, {}, 0, {}, {}};
 		auto reading = ReadGeometry(frame);
 		reading.pickCounter = ReadPickCounter(frame);

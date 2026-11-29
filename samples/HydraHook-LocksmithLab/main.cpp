@@ -4,22 +4,27 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace
 {
+	locksmith::Puzzle LoadPuzzle(const std::filesystem::path& path)
+	{
+		std::ifstream input(path);
+		if (!input)
+			throw std::runtime_error("could not open puzzle file");
+		return locksmith::ReadPuzzle(input);
+	}
 
-	int Run(const std::filesystem::path& path, const locksmith::vision::Reading* observed = nullptr)
+	int Run(const std::filesystem::path& path, const locksmith::vision::Reading* observed = nullptr,
+		std::optional<locksmith::Puzzle> loaded = {})
 	{
 		try
 		{
-			std::ifstream input(path);
-			if (!input)
-				throw std::runtime_error("could not open puzzle file");
-
-			auto puzzle = locksmith::ReadPuzzle(input);
+			auto puzzle = loaded ? std::move(*loaded) : LoadPuzzle(path);
 			if (observed)
 			{
 				puzzle.initial = observed->positions;
@@ -75,7 +80,21 @@ namespace
 		try
 		{
 			const auto image = locksmith::lab::ReadRgbImage(path);
-			const auto reading = locksmith::vision::ReadLock(image.View());
+			auto reading = locksmith::vision::ReadLock(image.View());
+			std::optional<locksmith::Puzzle> loaded;
+			if (reading.status == Status::Ambiguous && !puzzlePath.empty())
+			{
+				auto candidate = locksmith::vision::ReadFourPlateCandidate(image.View());
+				if (!candidate.empty())
+				{
+					loaded = LoadPuzzle(puzzlePath);
+					if (candidate == loaded->topology.goal)
+					{
+						reading.status = Status::Recognized;
+						reading.positions = std::move(candidate);
+					}
+				}
+			}
 			std::cout << "Geometry confidence: " << reading.confidence << '\n';
 			if (reading.status != Status::Recognized)
 			{
@@ -95,7 +114,7 @@ namespace
 
 			if (puzzlePath.empty())
 				return 0;
-			return Run(puzzlePath, &reading);
+			return Run(puzzlePath, &reading, std::move(loaded));
 		}
 		catch (const std::runtime_error& error)
 		{

@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include <dxgi1_4.h>
 
 #include "HydraHook/Engine/HydraHookCore.h"
 #include "HydraHook/Engine/HydraHookCoreAudio.h"
@@ -20,6 +21,8 @@
 #include "KeyToggle.h"
 #include "OverlayRelease.h"
 #include "WindowProcHook.h"
+
+#include <wrl/client.h>
 
 #include <atomic>
 #include <new>
@@ -1776,11 +1779,49 @@ namespace
     }
 }
 
+static void TestD3D12ResizeQueues()
+{
+    D3D12ResizePreExtension pre{};
+    HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&pre, nullptr, nullptr);
+    Check(!pre.Deferred, "D3D12 resize proceeds by default", __FILE__, __LINE__);
+    DeferD3D12Resize(&pre);
+    Check(pre.Deferred, "static host can defer a D3D12 resize", __FILE__, __LINE__);
+    Check(!GetUniformD3D12PresentQueue(0, nullptr), "missing queue list has no exact association", __FILE__, __LINE__);
+
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<ID3D12Device> device;
+    const bool created = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))) &&
+        SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)));
+    Check(created, "WARP device for D3D12 resize queues", __FILE__, __LINE__);
+    if (!created)
+        return;
+    D3D12_COMMAND_QUEUE_DESC desc{};
+    ComPtr<ID3D12CommandQueue> first, second;
+    const bool queues = SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&first))) &&
+        SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&second)));
+    Check(queues, "two direct queues for D3D12 resize", __FILE__, __LINE__);
+    if (!queues)
+        return;
+
+    IUnknown* uniform[]{first.Get(), first.Get()};
+    ComPtr<ID3D12CommandQueue> resolved;
+    resolved.Attach(GetUniformD3D12PresentQueue(2, uniform));
+    Check(resolved.Get() == first.Get(), "uniform resize queues provide an exact association", __FILE__, __LINE__);
+    IUnknown* mixed[]{first.Get(), second.Get()};
+    Check(!GetUniformD3D12PresentQueue(2, mixed), "mixed resize queues have no single owner", __FILE__, __LINE__);
+    mixed[1] = nullptr;
+    Check(!GetUniformD3D12PresentQueue(2, mixed), "missing buffer queue prevents an exact association", __FILE__, __LINE__);
+}
+
 int main()
 {
     TestInitHelpers();
     Check(GetD3D12CommandQueueForSwapChain(nullptr, true) == nullptr,
           "strict D3D12 queue lookup rejects a missing swap chain", __FILE__, __LINE__);
+    TestD3D12ResizeQueues();
     TestEngineHandles();
     TestHooks();
     TestActivityTracker();

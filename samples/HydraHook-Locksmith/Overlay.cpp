@@ -14,7 +14,6 @@
 namespace locksmith
 {
 	using Microsoft::WRL::ComPtr;
-	using namespace std::chrono_literals;
 
 	namespace
 	{
@@ -209,7 +208,7 @@ namespace locksmith
 		r.pendingSignal = FAILED(r.queue->Signal(r.fence.Get(), ++r.submitted));
 	}
 
-	bool Overlay::Close()
+	bool Overlay::Close(std::chrono::milliseconds timeout)
 	{
 		if (!renderer_)
 			return true;
@@ -220,7 +219,7 @@ namespace locksmith
 				return false;
 			r.pendingSignal = false;
 		}
-		const auto deadline = std::chrono::steady_clock::now() + 1500ms;
+		const auto deadline = std::chrono::steady_clock::now() + timeout;
 		while (r.fence->GetCompletedValue() < r.submitted && SUCCEEDED(r.device->GetDeviceRemovedReason()))
 		{
 			if (std::chrono::steady_clock::now() >= deadline)

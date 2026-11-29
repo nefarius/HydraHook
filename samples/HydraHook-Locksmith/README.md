@@ -6,6 +6,18 @@ The solver accepts bounded plate positions, an explicit goal, and a signed offse
 
 See the [implementation progress](../../docs/locksmith/implementation-progress.md), [gameplay investigation](../../docs/locksmith/puzzle-mechanics.md), and [fixture collection workflow](../../docs/locksmith/fixture-collection.md).
 
+## Build
+
+Install the [versioned Visual Studio and Windows SDK prerequisites](../../README.md#prerequisites). From a Visual Studio Developer PowerShell at the repository root, initialize the submodules and build the x64 sample.
+
+```powershell
+git submodule update --init --recursive
+.\prepare-deps.bat x64
+msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 '/t:samples\HydraHook-Locksmith;tests\HydraHook-LaunchCaptureProbe'
+```
+
+The DLL and launch helper are written to `bin\x64`.
+
 ## Live overlay preview
 
 Run Gothic at 1920×1080 and open a lock with a calibrated layout of four through seven plates. With no `Locksmith-profile.txt` beside the x64 DLL, the overlay learns the effects of individual A and D taps from stable before-and-after frames. Follow the suggested plate with W or S, wait for the overlay to show `Tap A` or `Tap D`, then tap once and wait for the next hint. The overlay starts giving solution moves as soon as the observed effects provide a replayable path to the centered pins. Learned effects are kept for the current lock session.
@@ -18,4 +30,10 @@ Press **Ctrl+Shift+F8** while a lock hint is visible to start auto mode. It send
 
 After reloading a save in the same Gothic session, reopen the same lock and press **Ctrl+Shift+F7** to resume auto mode with the previous model. Use F7 only for the same lock because nearby locks can share a plate count. The last model stays in memory while the DLL is loaded. When learning resumes after a break, it prefers untried probes and uses previously failed directions only when it has no untried route available.
 
-Inject `HydraHook-Locksmith.dll` into the running Gothic process. The sample uses HydraHook's public D3D12 queue lookup and waits for it to return a queue before starting capture. Eject it through HydraHook's normal `FreeLibrary` path so its worker stops and submitted GPU work drains before unload.
+Inject `HydraHook-Locksmith.dll` at runtime when Gothic will create or reassign its swap chain's presentation queue while the DLL is attached. Capture starts only when DXGI supplies the queue directly or HydraHook records an exact association. When Gothic is already running with no verified association, start the game with the launcher from the same directory as the DLL.
+
+```powershell
+.\HydraHook-LaunchCaptureProbe.exe --locksmith 'C:\path\to\G1R-Win64-Shipping.exe'
+```
+
+During resize, the sample pauses submissions and tries to drain the GPU. A timeout defers the current call with `DXGI_ERROR_WAS_STILL_DRAWING`, and the worker retries cleanup so the game's next resize call can proceed. During ejection, `PreUnhook` stops the worker and attempts both graphics drains. If either cannot confirm completion, it retains the session and its resources. The normal `FreeLibrary` path may still unload the DLL.

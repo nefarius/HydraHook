@@ -36,7 +36,8 @@ namespace
 		std::jthread worker;
 		HANDLE trigger = nullptr;
 		bool initialized = false;
-		bool resizing = false;
+		IDXGISwapChain* resizeChain = nullptr;
+		bool drainingResize = false;
 		bool finished = false;
 		bool missingQueueLogged = false;
 
@@ -46,6 +47,16 @@ namespace
 				CloseHandle(trigger);
 		}
 	};
+
+	bool CloseCapture(Probe& state, std::chrono::milliseconds timeout)
+	{
+		if (FAILED(state.capture.Close(timeout)))
+			return false;
+		state.chain.Reset();
+		state.queue.Reset();
+		state.initialized = false;
+		return true;
+	}
 
 	HMODULE module = nullptr;
 	SRWLOCK gate = SRWLOCK_INIT;
@@ -111,7 +122,9 @@ namespace
 				HRESULT status = S_FALSE;
 				{
 					HoldGate lock;
-					if (!state->resizing && state->chain && !state->finished)
+					if (state->drainingResize)
+						state->drainingResize = !CloseCapture(*state, 0ms);
+					if (!state->resizeChain && state->chain && !state->finished)
 					{
 						if (!state->initialized && WaitForSingleObject(state->trigger, 0) == WAIT_OBJECT_0)
 						{
@@ -134,27 +147,16 @@ namespace
 						if (status != S_FALSE)
 						{
 							state->finished = true;
-							if (SUCCEEDED(state->capture.Close(1500ms)))
-							{
-								state->chain.Reset();
-								state->queue.Reset();
-								state->initialized = false;
-							}
+							state->drainingResize = !CloseCapture(*state, 1500ms);
 						}
 					}
-					if (state->finished && status == S_FALSE)
+					if (state->finished && !state->drainingResize && status == S_FALSE)
 						return;
 				}
 				if (status == S_OK)
-				{
 					WriteFrame(frame);
-					return;
-				}
 				if (FAILED(status))
-				{
 					HydraHookEngineLogError("Capture probe failed (0x%08X)", static_cast<unsigned>(status));
-					return;
-				}
 				std::this_thread::sleep_for(4ms);
 			}
 		}
@@ -169,7 +171,7 @@ namespace
 		if (flags & DXGI_PRESENT_TEST)
 			return;
 		HoldGate lock(true);
-		if (!lock.held || !probe || probe->finished || probe->resizing)
+		if (!lock.held || !probe || probe->finished || probe->resizeChain)
 			return;
 		if (!probe->chain)
 		{
@@ -205,35 +207,31 @@ namespace
 			if (FAILED(status))
 			{
 				probe->finished = true;
+				probe->drainingResize = true;
 				HydraHookEngineLogError("Capture probe submission failed (0x%08X)", static_cast<unsigned>(status));
 			}
 		}
 	}
 
-	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION)
+	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION extension)
 	{
 		HoldGate lock;
 		if (!probe || !probe->chain || static_cast<IDXGISwapChain*>(probe->chain.Get()) != chain)
 			return;
-		probe->resizing = true;
-		if (SUCCEEDED(probe->capture.Close(1500ms)))
+		probe->resizeChain = chain;
+		probe->drainingResize = !CloseCapture(*probe, 1500ms);
+		if (probe->drainingResize)
 		{
-			probe->chain.Reset();
-			probe->queue.Reset();
-			probe->initialized = false;
-		}
-		else
-		{
-			probe->finished = true;
-			HydraHookEngineLogError("Capture probe could not drain before resize");
+			DeferD3D12Resize(extension);
+			HydraHookEngineLogInfo("Capture probe deferred resize while GPU work drains");
 		}
 	}
 
-	void PostResize(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_POST_EXTENSION)
+	void PostResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_POST_EXTENSION)
 	{
 		HoldGate lock;
-		if (probe)
-			probe->resizing = false;
+		if (probe && probe->resizeChain == chain)
+			probe->resizeChain = nullptr;
 	}
 
 	void GameHooked(PHYDRAHOOK_ENGINE engine, HYDRAHOOK_D3D_VERSION version)

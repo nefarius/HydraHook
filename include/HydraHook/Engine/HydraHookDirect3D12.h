@@ -207,6 +207,8 @@ HYDRAHOOK_API VOID HydraHookEngineSetD3D12EventCallbacks(
 
 /**
  * @brief Returns the D3D12 command queue for a swap chain (for overlay rendering).
+ * Exact associations are recorded at creation and refreshed after successful ResizeBuffers1.
+ * When ResizeBuffers1 specifies different queues for different buffers, the exact association is cleared.
  * Supports mid-process injection: the queue is captured at runtime via ExecuteCommandLists.
  * The mid-process fallback is device-scoped and does not establish swap-chain ownership.
  * @param[in] pSwapChain The swap chain (e.g. from Present callback).

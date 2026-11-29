@@ -6,6 +6,8 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <sstream>
+#include <stdexcept>
 
 namespace
 {
@@ -40,6 +42,22 @@ namespace
 		const Topology fullRange{{{-128, 127}}, {0}, {{{1}}, {{-1}}}};
 		Check(!ApplyMove(fullRange, {127}, 0) && !ApplyMove(fullRange, {-128}, 1),
 			"position math rejects overflow before narrowing");
+	}
+
+	void TestPuzzleIntegers()
+	{
+		std::istringstream input("min -3 -3\nmax +3 3\ninitial +1 -1\ngoal 0 0\nmove center -1 +1\n");
+		const auto puzzle = ReadPuzzle(input);
+		Check(puzzle.initial == State{1, -1} && puzzle.topology.actions[0].offsets == State{-1, 1},
+			"the parser accepts an optional leading plus");
+		for (const auto token : {"+", "+-1", "++1", "+128", "+2x"})
+		{
+			std::istringstream malformed("min " + std::string(token) + "\nmax 3\ninitial 0\ngoal 0\n");
+			bool rejected = false;
+			try { (void)ReadPuzzle(malformed); }
+			catch (const std::runtime_error&) { rejected = true; }
+			Check(rejected, "malformed or out-of-range plus tokens are rejected");
+		}
 	}
 
 	void TestShortestSolutionAndReplay()
@@ -148,6 +166,7 @@ namespace
 			for (const auto point : holes[plate])
 				paint(point, 3, {16, 16, 16});
 		Check(ReadLock(frame).status == Status::Ambiguous, "four rows without a selected plate may be a moving six-plate lock");
+		Check(ReadFourPlateCandidate(frame) == State{1, 3, 1, 0}, "the lab can compare the ambiguous four-plate positions with its goal");
 		for (const auto point : {Point{120, 149}, Point{140, 160}, Point{160, 172}, Point{180, 184},
 			Point{201, 196}, Point{222, 209}})
 			paint(point, 1, {135, 150, 174});
@@ -356,6 +375,7 @@ namespace
 		Check(sample() == 'A', "auto sends the final known move once");
 		reading = {vision::Status::NoMatch, {}, 0, {}, {}};
 		view.reset();
+		Check(!run.Step(reading, view, time, time + 2ms, true) && run.Active(), "a pre-tap frame cannot indicate that the lock closed");
 		Check(!sample() && run.Active(), "a single missing frame does not finish auto mode");
 		Check(!sample() && !run.Active(), "the lock closing after the final move ends auto mode without a timeout");
 	}
@@ -450,6 +470,7 @@ namespace
 int main()
 {
 	TestMoveEffects();
+	TestPuzzleIntegers();
 	TestShortestSolutionAndReplay();
 	TestLimitsAndValidation();
 	TestImageRecognition();

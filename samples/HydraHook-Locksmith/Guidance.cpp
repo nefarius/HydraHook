@@ -343,6 +343,8 @@ namespace locksmith
 		Expire(now);
 		if (!active_ || now - captured > 500ms)
 			return {};
+		if (pending_ && captured <= pending_->sent)
+			return {};
 		const bool stable = reading.status == vision::Status::Recognized && reading.selected &&
 			previousSelected_ == reading.selected && previousPositions_ == reading.positions;
 		const bool missing = reading.status == vision::Status::NoMatch;
@@ -366,8 +368,6 @@ namespace locksmith
 		if (pending_)
 		{
 			const auto& p = *pending_;
-			if (captured <= p.sent)
-				return {};
 			if (breakConfirmed_)
 			{
 				if (reading.positions.size() != p.before.size() || !reading.pickCounter ||

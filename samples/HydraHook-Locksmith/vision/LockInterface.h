@@ -61,5 +61,7 @@ namespace locksmith::vision
 
 	// Calibrated for four- through seven-plate locks at native 1920x1080. Plate order is top to bottom.
 	Reading ReadLock(const RgbFrame& frame);
+	// Candidate for a caller that can verify an unselected four-plate state against its goal.
+	State ReadFourPlateCandidate(const RgbFrame& frame);
 	Point PinCenter(std::size_t plateCount, std::size_t plate);
 }

@@ -26,13 +26,19 @@ The synthetic host supplies a known presentation queue. HydraHook's fallback for
 
 ## In-process diagnostic probe
 
-The x64 `HydraHook-D3D12CaptureProbe.dll` test artifact attaches through HydraHook's D3D12 callbacks and writes a single `HydraHook-capture-<pid>.ppm` beside the DLL. It selects the foreground swap chain belonging to the process and requires a queue returned by the swap chain or recorded at its creation. `HydraHook-LaunchCaptureProbe.exe` loads the probe at Gothic startup so it can observe that creation call. A late attachment may have to wait for recreation. The worker initializes and drains the capture and writes the CPU-owned frame. The pre-present callback submits only the copy.
+The x64 `HydraHook-D3D12CaptureProbe.dll` test artifact attaches through HydraHook's D3D12 callbacks and writes a single `HydraHook-capture-<pid>.ppm` beside the DLL. It selects the foreground swap chain belonging to the process and requires a queue returned by the swap chain or recorded as its verified presentation queue. `HydraHook-LaunchCaptureProbe.exe` loads the probe at Gothic startup so it can observe that creation call. A late attachment may have to wait for recreation or a `ResizeBuffers1` with a uniform presentation queue. The worker initializes and drains the capture and writes the CPU-owned frame. The pre-present callback submits only the copy. If the initial GPU drain times out, the hook defers resize and the worker retries cleanup.
 
-Enter the lock screen and signal the probe's event once from the same Windows session. Then inspect the PPM with Locksmith Lab.
+Enter the lock screen. In a second PowerShell window in the same Windows session, use the PID printed by the launcher to signal the probe's event.
 
 ```powershell
+$gamePid = [int](Read-Host 'Game process ID printed by the launcher')
 $event = [System.Threading.EventWaitHandle]::OpenExisting("Local\HydraHook.Capture.$gamePid")
 try { [void]$event.Set() } finally { $event.Dispose() }
+```
+
+Wait for `Capture probe wrote ... DXGI format ...` in `HydraHook.log` for this trigger. From the directory containing the probe DLL and Locksmith Lab, inspect the newly written PPM.
+
+```powershell
 .\HydraHook-LocksmithLab.exe --image ".\HydraHook-capture-$gamePid.ppm"
 ```
 

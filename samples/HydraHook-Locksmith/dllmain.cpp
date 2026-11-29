@@ -3,10 +3,12 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
+#include "Game/Game.h"
 #include "../common/RgbReadback.h"
 #include "Overlay.h"
 
 #include <wrl/client.h>
+#include <detours/detours.h>
 
 #include <algorithm>
 #include <array>
@@ -17,12 +19,16 @@
 #include <utility>
 #include <thread>
 
+#pragma comment(linker, "/EXPORT:DetourFinishHelperProcess,@1,NONAME")
+#pragma comment(linker, "/INCLUDE:__imp_D3D12CreateDevice")
+
 namespace
 {
 	using namespace std::chrono_literals;
 	using Clock = std::chrono::steady_clock;
 	using namespace hydrahook::samples;
 	using Microsoft::WRL::ComPtr;
+	constexpr char LockKeys[]{'A', 'D', 'W', 'S', 'R', VK_ESCAPE};
 	struct KeyEvent
 	{
 		char key;
@@ -52,7 +58,9 @@ namespace
 		Clock::time_point releaseAt{};
 		std::uint64_t generation = 0;
 		bool initialized = false;
-		bool resizing = false;
+		IDXGISwapChain* resizeChain = nullptr;
+		bool drainingResize = false;
+		bool missingQueueLogged = false;
 		bool failed = false;
 	};
 
@@ -86,15 +94,15 @@ namespace
 		ReleaseKey(s);
 	}
 
-	bool CloseGraphics(Session& s)
+	bool CloseGraphics(Session& s, std::chrono::milliseconds timeout = 1500ms)
 	{
 		StopAuto(s);
 		s.view.reset();
 		s.keyCount = 0;
 		s.focused = false;
 		s.initialized = false;
-		const bool clearedOverlay = s.overlay.Close();
-		const bool clearedCapture = SUCCEEDED(s.capture.Close(1500ms));
+		const bool clearedOverlay = s.overlay.Close(timeout);
+		const bool clearedCapture = SUCCEEDED(s.capture.Close(timeout));
 		if (!clearedOverlay || !clearedCapture)
 			return false;
 		s.chain.Reset();
@@ -105,6 +113,15 @@ namespace
 	bool KeyDown(int key)
 	{
 		return (GetAsyncKeyState(key) & 0x8000) != 0;
+	}
+
+	unsigned LockKeysDown(char heldKey)
+	{
+		unsigned down = 0;
+		for (unsigned i = 0; i < std::size(LockKeys); ++i)
+			if (LockKeys[i] != heldKey && KeyDown(LockKeys[i]))
+				down |= 1u << i;
+		return down;
 	}
 
 	void QueueKey(Session& s, char key, Clock::time_point time)
@@ -119,12 +136,8 @@ namespace
 
 	void SampleKeys(Session& s)
 	{
-		constexpr char keys[]{'A', 'D', 'W', 'S', 'R', VK_ESCAPE};
 		const bool focused = GetForegroundWindow() == s.window;
-		unsigned down = 0;
-		for (unsigned i = 0; focused && i < std::size(keys); ++i)
-			if (keys[i] != s.heldKey && KeyDown(keys[i]))
-				down |= 1u << i;
+		const unsigned down = focused ? LockKeysDown(s.heldKey) : 0;
 		const auto now = Clock::now();
 		const bool resume = focused && KeyDown(VK_F7);
 		const bool hotkey = focused && (resume || KeyDown(VK_F8)) && KeyDown(VK_CONTROL) && KeyDown(VK_SHIFT);
@@ -140,11 +153,11 @@ namespace
 					s.resumeRequested = resume;
 				}
 			}
-			for (unsigned i = 0; i < std::size(keys); ++i)
+			for (unsigned i = 0; i < std::size(LockKeys); ++i)
 				if ((down & ~s.keysDown) & (1u << i))
 				{
 					StopAuto(s);
-					QueueKey(s, keys[i], now);
+					QueueKey(s, LockKeys[i], now);
 				}
 		}
 		else if (s.focused)
@@ -161,7 +174,7 @@ namespace
 		const std::optional<locksmith::LearningView>& view, Clock::time_point frameTime)
 	{
 		const auto now = Clock::now();
-		if (GetForegroundWindow() != s.window)
+		if (GetForegroundWindow() != s.window || LockKeysDown(s.heldKey))
 		{
 			StopAuto(s);
 			return;
@@ -177,7 +190,7 @@ namespace
 		const bool active = s.automatic.Active();
 		if (const auto key = s.automatic.Step(reading, view, frameTime, now, ready))
 		{
-			if (GetForegroundWindow() != s.window || !SendKey(*key, false))
+			if (GetForegroundWindow() != s.window || LockKeysDown(0) || !SendKey(*key, false))
 			{
 				StopAuto(s);
 				return;
@@ -234,22 +247,27 @@ namespace
 					}
 					if (s->heldKey && (!s->automatic.Active() || now >= s->releaseAt))
 						ReleaseKey(*s);
-					if (s->failed)
-					{
-						StopAuto(*s);
-						return;
-					}
-					if (!s->resizing && s->chain)
+					if (s->drainingResize)
+						s->drainingResize = !CloseGraphics(*s, 0ms);
+					if (!s->failed && !s->resizeChain && s->chain)
 					{
 						if (!s->initialized)
 						{
+							DXGI_SWAP_CHAIN_DESC1 desc{};
+							if (FAILED(s->chain->GetDesc1(&desc)) || desc.Width != locksmith::vision::CalibratedWidth ||
+								desc.Height != locksmith::vision::CalibratedHeight)
+							{
+								s->chain.Reset();
+								s->queue.Reset();
+								continue;
+							}
 							status = s->capture.Initialize(*s->chain.Get(), *s->queue.Get());
 							if (FAILED(status) || !s->overlay.Initialize(*s->chain.Get(), *s->queue.Get()))
 							{
 								s->failed = true;
 								HydraHookEngineLogError("Locksmith could not initialize capture and overlay (0x%08X)",
 									static_cast<unsigned>(status));
-								return;
+								continue;
 							}
 							s->capture.SetMode(CaptureMode::Periodic);
 							s->initialized = true;
@@ -279,7 +297,7 @@ namespace
 					s->view.reset();
 					s->failed = true;
 					HydraHookEngineLogError("Locksmith readback failed (0x%08X)", static_cast<unsigned>(status));
-					return;
+					continue;
 				}
 				if (status == S_OK)
 				{
@@ -376,7 +394,7 @@ namespace
 		if (flags & DXGI_PRESENT_TEST)
 			return;
 		std::unique_lock lock(gate, std::try_to_lock);
-		if (!lock.owns_lock() || !session || session->resizing || session->failed)
+		if (!lock.owns_lock() || !session || session->resizeChain || session->failed)
 			return;
 		auto& s = *session;
 		if (!s.chain)
@@ -388,7 +406,12 @@ namespace
 				return;
 			ComPtr<ID3D12CommandQueue> queue;
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&queue))))
-				queue.Attach(HydraHookEngineGetD3D12CommandQueue(chain));
+				queue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+			if (!queue && !s.missingQueueLogged)
+			{
+				HydraHookEngineLogInfo("Locksmith needs a verified presentation queue; load at startup or wait for swap-chain recreation");
+				s.missingQueueLogged = true;
+			}
 			if (queue)
 			{
 				s.window = window;
@@ -412,22 +435,26 @@ namespace
 			s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active());
 	}
 
-	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION)
+	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION extension)
 	{
 		std::lock_guard lock(gate);
 		if (!session || static_cast<IDXGISwapChain*>(session->chain.Get()) != chain)
 			return;
-		session->resizing = true;
-		++session->generation;
-		if (!CloseGraphics(*session))
-			session->failed = true;
+		if (!session->resizeChain)
+		{
+			session->resizeChain = chain;
+			++session->generation;
+		}
+		session->drainingResize = !CloseGraphics(*session);
+		if (session->drainingResize)
+			DeferD3D12Resize(extension);
 	}
 
-	void PostResize(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_POST_EXTENSION)
+	void PostResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_POST_EXTENSION)
 	{
 		std::lock_guard lock(gate);
-		if (session)
-			session->resizing = false;
+		if (session && session->resizeChain == chain)
+			session->resizeChain = nullptr;
 	}
 
 	void GameHooked(PHYDRAHOOK_ENGINE engine, HYDRAHOOK_D3D_VERSION version)
@@ -487,15 +514,17 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
 	if (reason == DLL_PROCESS_ATTACH)
 	{
+		if (DetourIsHelperProcess())
+			return TRUE;
+		const bool startup = DetourRestoreAfterWith() != FALSE;
 		module = instance;
-		DisableThreadLibraryCalls(instance);
 		HYDRAHOOK_ENGINE_CONFIG config;
 		HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
 		config.Direct3D.HookDirect3D12 = TRUE;
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreate(instance, &config, nullptr);
+		(void)HydraHookEngineCreateInternal(instance, &config, nullptr, !startup);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{

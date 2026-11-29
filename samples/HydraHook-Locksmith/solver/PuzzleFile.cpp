@@ -17,9 +17,11 @@ namespace locksmith
 			for (std::string token; line >> token;)
 			{
 				int value = 0;
+				const auto begin = token.data() + (token.front() == '+');
 				const auto end = token.data() + token.size();
-				const auto [next, error] = std::from_chars(token.data(), end, value);
-				if (error != std::errc{} || next != end ||
+				const auto [next, error] = std::from_chars(begin, end, value);
+				if ((token.front() == '+' && (begin == end || *begin < '0' || *begin > '9')) ||
+					error != std::errc{} || next != end ||
 					value < std::numeric_limits<Position>::min() ||
 					value > std::numeric_limits<Position>::max())
 					throw std::runtime_error("expected a signed 8-bit integer, got " + token);

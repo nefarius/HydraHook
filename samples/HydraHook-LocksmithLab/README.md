@@ -2,6 +2,8 @@
 
 The lab reads calibrated layouts with four through seven plates from a rendered screenshot and solves slider puzzles from an explicit action table. It replays the result before printing move names. It requires a C++23 compiler. Build the sample and its tests with the `Release_LIB` solution configuration.
 
+Use the root [build guide](../../README.md#how-to-build) for the versioned toolchain and submodule setup. Set up the vcpkg submodule or configure `VCPKG_INSTALLATION_ROOT` before invoking MSBuild. `Directory.Build.props` imports `vcpkg.props` even for the lab, which has no vcpkg libraries of its own.
+
 ```powershell
 msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 "/t:samples\HydraHook-LocksmithLab;tests\HydraHook-LocksmithTests"
 bin\x64\HydraHook-LocksmithTests.exe

@@ -5,6 +5,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
+#include <chrono>
 #include <memory>
 
 namespace locksmith
@@ -15,7 +16,7 @@ namespace locksmith
 		Overlay();
 		~Overlay();
 		bool Initialize(IDXGISwapChain3& chain, ID3D12CommandQueue& queue);
-		bool Close();
+		bool Close(std::chrono::milliseconds timeout = std::chrono::milliseconds(1500));
 		void Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic);
 
 	private:
