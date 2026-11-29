@@ -23,6 +23,8 @@ namespace hydrahook::samples
 
 	namespace detail
 	{
+		constexpr std::size_t kBinary16Count = 1u << 16;
+
 		inline unsigned char LinearHalfToSrgbReference(std::uint16_t raw)
 		{
 			const int exponent = (raw >> 10) & 31;
@@ -39,9 +41,9 @@ namespace hydrahook::samples
 		{
 			static const auto lut = []
 			{
-				std::array<unsigned char, 65536> table{};
-				for (int i = 0; i < 65536; ++i)
-					table[static_cast<std::size_t>(i)] = LinearHalfToSrgbReference(static_cast<std::uint16_t>(i));
+				std::array<unsigned char, kBinary16Count> table{};
+				for (std::size_t i = 0; i < table.size(); ++i)
+					table[i] = LinearHalfToSrgbReference(static_cast<std::uint16_t>(i));
 				return table;
 			}();
 			return lut[raw];

@@ -2011,7 +2011,7 @@ static void TestD3D12ResizeQueues()
 
     void TestRgbReadbackLutAndFormats()
     {
-        for (int i = 0; i < 65536; ++i)
+        for (std::size_t i = 0; i < hydrahook::samples::detail::kBinary16Count; ++i)
         {
             const auto raw = static_cast<std::uint16_t>(i);
             Check(hydrahook::samples::detail::LinearHalfToSrgb(raw)
