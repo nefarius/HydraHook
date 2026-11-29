@@ -261,6 +261,13 @@ int main()
         device->Release();
     DestroyWindow(window);
 
+    static volatile LONG detachResult = -1;
+    using SetDetachResultFn = void (*)(volatile LONG*);
+    const auto setDetachResult = reinterpret_cast<SetDetachResultFn>(
+        GetProcAddress(host, "HydraHookTest_SetDetachResult"));
+    Check(setDetachResult != nullptr, "detach observer exported");
+    if (setDetachResult)
+        setDetachResult(&detachResult);
     const HANDLE unloadThread = CreateThread(nullptr, 0, UnloadHost, host, 0, nullptr);
     Check(unloadThread != nullptr, "unload thread");
     if (unloadThread != nullptr)
@@ -278,6 +285,8 @@ int main()
         CloseHandle(unloadThread);
     }
     Check(GetModuleHandleW(L"HydraHookTestHost.dll") == nullptr, "host unloaded");
+    Check(detachResult == HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE,
+          "FreeLibrary destroys the engine before DLL_PROCESS_DETACH");
 
     if (d3d12Module != nullptr)
         FreeLibrary(d3d12Module);

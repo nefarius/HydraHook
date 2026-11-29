@@ -320,8 +320,8 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      * (Direct3D 9/10/11/12) and optionally Core Audio. Also hooks ExitProcess,
      * PostQuitMessage, and FreeLibrary for graceful shutdown. Set
      * Shutdown.DisableThreadQuitMonitoring to let a host thread quit independently.
-     * On FreeLibrary of the
-     * host module the hook finishes with FreeLibraryAndExitThread(hLibModule, TRUE)
+     * On FreeLibrary of the host module the hook destroys the engine before
+     * entering the loader, then calls FreeLibraryAndExitThread(hLibModule, TRUE)
      * so remote-thread ejectors observe a TRUE BOOL result. Call from DllMain() at
      * DLL_PROCESS_ATTACH.
      *

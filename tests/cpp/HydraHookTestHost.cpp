@@ -19,6 +19,12 @@ struct HydraHookTestState
 
 static HydraHookTestState g_state = {};
 static PHYDRAHOOK_ENGINE g_engine = nullptr;
+static volatile LONG* g_detachResult = nullptr;
+
+extern "C" __declspec(dllexport) void HydraHookTest_SetDetachResult(volatile LONG* result)
+{
+    g_detachResult = result;
+}
 
 extern "C" __declspec(dllexport) HydraHookTestState* HydraHookTest_GetState(void)
 {
@@ -123,7 +129,11 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
         }
         break;
     case DLL_PROCESS_DETACH:
-        HydraHookEngineDestroy(instance);
+        {
+            const auto result = HydraHookEngineDestroy(instance);
+            if (g_detachResult)
+                InterlockedExchange(g_detachResult, static_cast<LONG>(result));
+        }
         break;
     default:
         break;

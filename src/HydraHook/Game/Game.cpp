@@ -454,7 +454,15 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			{
 				engine->FreeLibraryHookActive.store(true, std::memory_order_release);
 				PerformShutdownCleanup(engine, ShutdownOrigin::FreeLibraryHook);
-				g_freeLibraryHook.remove_nothrow();
+				// Finish engine destruction before entering the loader. In particular,
+				// logging uses an MSVC thread-local guard to access the spdlog registry.
+				// The host's detach callback will find no engine when it runs.
+				if (!g_freeLibraryHook.remove_nothrow()
+					|| HydraHookEngineDestroy(engine->HostInstance) != HYDRAHOOK_ERROR_NONE)
+				{
+					SetLastError(ERROR_BUSY);
+					return FALSE;
+				}
 				// FreeLibraryAndExitThread does not return. The remote thread's exit code is
 				// this value. The injector treats 0 as a failed FreeLibrary, so report TRUE,
 				// which is what a successful FreeLibrary returns.
