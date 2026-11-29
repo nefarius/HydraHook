@@ -1814,6 +1814,61 @@ static void TestD3D12ResizeQueues()
     Check(!GetUniformD3D12PresentQueue(2, mixed), "mixed resize queues have no single owner", __FILE__, __LINE__);
     mixed[1] = nullptr;
     Check(!GetUniformD3D12PresentQueue(2, mixed), "missing buffer queue prevents an exact association", __FILE__, __LINE__);
+
+    // No engine is active, so only the private getter can resolve this chain.
+    const HWND window = CreateWindowExW(0, L"STATIC", L"HydraHook queue lookup", WS_OVERLAPPEDWINDOW,
+        0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(window != nullptr, "window for late D3D12 queue lookup", __FILE__, __LINE__);
+    if (!window)
+        return;
+    DXGI_SWAP_CHAIN_DESC1 swapDesc{};
+    swapDesc.Width = 64;
+    swapDesc.Height = 64;
+    swapDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    swapDesc.SampleDesc.Count = 1;
+    swapDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    swapDesc.BufferCount = 2;
+    swapDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    ComPtr<IDXGISwapChain1> chain;
+    const auto hr = factory->CreateSwapChainForHwnd(first.Get(), window, &swapDesc, nullptr, nullptr, &chain);
+    Check(SUCCEEDED(hr), "swap chain for late D3D12 queue lookup", __FILE__, __LINE__);
+    if (SUCCEEDED(hr))
+    {
+        // Identify the VM binary independently of the CodeView check used by core.
+        bool expectedPrivateGetter = false;
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleW(L"dxgi.dll"));
+        if (image)
+        {
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+            expectedPrivateGetter = nt->FileHeader.TimeDateStamp == 0xa95b76fb;
+        }
+#endif
+        resolved.Attach(GetD3D12CommandQueueForSwapChain(chain.Get(), true));
+        Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
+            "strict late lookup only resolves the supported DXGI binary", __FILE__, __LINE__);
+        resolved.Attach(HydraHookEngineGetD3D12CommandQueue(chain.Get()));
+        Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
+            "public late lookup agrees when there is no captured device queue", __FILE__, __LINE__);
+
+        if (expectedPrivateGetter)
+        {
+            ComPtr<IDXGISwapChain3> chain3;
+            const UINT nodes[]{1, 1};
+            IUnknown* secondQueues[]{second.Get(), second.Get()};
+            const bool resized = SUCCEEDED(chain.As(&chain3)) && SUCCEEDED(chain3->ResizeBuffers1(
+                2, 72, 72, DXGI_FORMAT_UNKNOWN, 0, nodes, secondQueues));
+            Check(resized, "reassign both buffers to the second queue", __FILE__, __LINE__);
+            if (resized)
+            {
+                resolved.Attach(GetD3D12CommandQueueForSwapChain(chain.Get(), true));
+                Check(resolved.Get() == second.Get(), "late lookup reflects queue reassignment", __FILE__, __LINE__);
+            }
+        }
+    }
+    chain.Reset();
+    DestroyWindow(window);
 }
 
 int main()

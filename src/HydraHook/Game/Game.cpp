@@ -70,6 +70,8 @@ using namespace HydraHook::Core::Exceptions;
 // 
 #include <mutex>
 #include <memory>
+#include <atomic>
+#include <cstring>
 #include <unordered_map>
 
 //
@@ -1924,28 +1926,111 @@ ID3D12CommandQueue* GetUniformD3D12PresentQueue(UINT bufferCount, IUnknown* cons
 	return queue.Detach();
 }
 
-ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireRecordedQueue)
+#if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
+static const BYTE* GetSupportedDXGIModule() noexcept
+{
+	// RSDS, dxgi.pdb GUID 5772469f-b293-d6ca-f3c5-c6e237984b9f, age 1.
+	// This is the x64 DXGI build 26100.9818 used to verify the private ABI.
+	constexpr BYTE codeView[] = {
+		'R', 'S', 'D', 'S', 0x9f, 0x46, 0x72, 0x57, 0x93, 0xb2, 0xca, 0xd6,
+		0xf3, 0xc5, 0xc6, 0xe2, 0x37, 0x98, 0x4b, 0x9f, 1, 0, 0, 0
+	};
+	const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleW(L"dxgi.dll"));
+	if (!image)
+		return nullptr;
+
+	// Windows has already mapped and validated the PE headers. Bound the debug
+	// directory and CodeView reads to the loaded image.
+	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+	if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+		nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG)
+		return nullptr;
+
+	const DWORD imageSize = nt->OptionalHeader.SizeOfImage;
+	const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+	if (!directory.VirtualAddress || directory.VirtualAddress >= imageSize ||
+		directory.Size > imageSize - directory.VirtualAddress)
+		return nullptr;
+
+	const auto* entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(image + directory.VirtualAddress);
+	for (size_t i = 0; i < directory.Size / sizeof(*entries); ++i)
+	{
+		const auto& entry = entries[i];
+		if (entry.Type == IMAGE_DEBUG_TYPE_CODEVIEW && entry.SizeOfData >= sizeof(codeView) &&
+			entry.AddressOfRawData && entry.AddressOfRawData < imageSize &&
+			sizeof(codeView) <= imageSize - entry.AddressOfRawData &&
+			std::memcmp(image + entry.AddressOfRawData, codeView, sizeof(codeView)) == 0)
+			return image;
+	}
+	return nullptr;
+}
+
+static ID3D12CommandQueue* GetPrivateD3D12PresentQueue(IDXGISwapChain* chain)
+{
+	const auto* image = GetSupportedDXGIModule();
+	if (!image)
+		return nullptr;
+
+	// IDXGISwapChainInternal slots 0-2 are IUnknown. AcquireBuffer and
+	// GetResourceParent precede GetCurrentCommandQueue at slot 5.
+	constexpr IID iid = {0xd75fab3e, 0x73b6, 0x4fdf, {0xa4, 0x7e, 0xf3, 0x5c, 0xa1, 0x8a, 0x7d, 0xbf}};
+	Microsoft::WRL::ComPtr<IUnknown> internal;
+	if (FAILED(chain->QueryInterface(iid, reinterpret_cast<void**>(internal.GetAddressOf()))) || !internal)
+		return nullptr;
+
+	// Only invoke the implementation verified in the matched image. A wrapper
+	// may expose the same IID with its own vtable.
+	const auto* const* vtable = *reinterpret_cast<const void* const* const*>(internal.Get());
+	const void* method = vtable[5];
+	if (method != image + 0x6f40)
+		return nullptr;
+
+	using GetCurrentCommandQueue = HRESULT (STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**);
+	Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+	if (FAILED(reinterpret_cast<GetCurrentCommandQueue>(method)(internal.Get(), IID_PPV_ARGS(&queue))) ||
+		!queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+		return nullptr;
+
+	static std::atomic_flag logged{};
+	if (!logged.test_and_set(std::memory_order_relaxed))
+	{
+		if (const auto logger = spdlog::get("HYDRAHOOK"))
+			logger->info("Resolved the D3D12 presentation queue through the signature-matched DXGI getter");
+	}
+	return queue.Detach();
+}
+#endif
+
+ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireVerifiedQueue)
 {
 #ifndef HYDRAHOOK_NO_D3D12
 	if (!pSwapChain)
 		return nullptr;
 
-	std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
 	// 1. Exact association from swap-chain creation or a successful ResizeBuffers1.
-	auto it = g_d3d12SwapChainToQueue.find(pSwapChain);
-	if (it != g_d3d12SwapChainToQueue.end() && it->second)
 	{
-		it->second->AddRef();
-		return it->second;
+		std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
+		const auto it = g_d3d12SwapChainToQueue.find(pSwapChain);
+		if (it != g_d3d12SwapChainToQueue.end() && it->second)
+		{
+			it->second->AddRef();
+			return it->second;
+		}
 	}
-	if (requireRecordedQueue)
+	// 2. Exact association for the current buffer on a known DXGI build.
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+	if (auto* queue = GetPrivateD3D12PresentQueue(pSwapChain))
+		return queue;
+#endif
+	if (requireVerifiedQueue)
 		return nullptr;
-	// 2. Mid-process injection: captured from ExecuteCommandLists at runtime
-	ID3D12Device* pDevice = nullptr;
-	if (SUCCEEDED(pSwapChain->GetDevice(IID_PPV_ARGS(&pDevice))) && pDevice)
+	// 3. Device-scoped fallback captured from ExecuteCommandLists.
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	if (SUCCEEDED(pSwapChain->GetDevice(IID_PPV_ARGS(&device))) && device)
 	{
-		auto devIt = g_d3d12DeviceToQueue.find(pDevice);
-		pDevice->Release();
+		std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
+		const auto devIt = g_d3d12DeviceToQueue.find(device.Get());
 		if (devIt != g_d3d12DeviceToQueue.end() && devIt->second)
 		{
 			devIt->second->AddRef();

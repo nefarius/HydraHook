@@ -1239,6 +1239,13 @@ static void EvtHydraHookD3D12PrePresent(
 	}
 #endif
 
+	ID3D12CommandQueue* currentQueue = HydraHookEngineGetD3D12CommandQueue(pSwapChain);
+	const bool sameQueue = currentQueue == d.pCommandQueue;
+	if (currentQueue)
+		currentQueue->Release();
+	if (!sameQueue)
+		return;
+
 	UINT backBufferIdx = 0;
 	IDXGISwapChain3* pSwapChain3 = nullptr;
 	if (SUCCEEDED(pSwapChain->QueryInterface(IID_PPV_ARGS(&pSwapChain3))))

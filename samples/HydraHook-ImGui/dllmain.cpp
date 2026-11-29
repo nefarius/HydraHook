@@ -1227,6 +1227,11 @@ void EvtHydraHookD3D12Present(
 
 	ImGuiScope imguiFrame(ctx);
 
+	ComPtr<ID3D12CommandQueue> currentQueue;
+	currentQueue.Attach(HydraHookEngineGetD3D12CommandQueue(pSwapChain));
+	if (currentQueue.Get() != d.pCommandQueue)
+		return;
+
 	UINT backBufferIdx = 0;
 	IDXGISwapChain3* pSwapChain3 = nullptr;
 	if (SUCCEEDED(pSwapChain->QueryInterface(IID_PPV_ARGS(&pSwapChain3))))

@@ -63,14 +63,14 @@ HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE host, PHYDRAHOOK_ENGINE_CO
 /**
  * @brief Returns the D3D12 command queue associated with a swap chain.
  *
- * Checks the swap-chain map filled by the CreateSwapChain and ResizeBuffers1 hooks, then the
- * device map filled by the ExecuteCommandLists hook.
+ * Checks the recorded association, then the current back buffer's queue on a supported DXGI
+ * build, then the device map filled by the ExecuteCommandLists hook.
  *
  * @param pSwapChain The swap chain to query. May be null.
- * @param requireRecordedQueue Only accept an exact swap-chain association.
+ * @param requireVerifiedQueue Only accept an exact association for the current back buffer.
  * @return The command queue with AddRef, or nullptr if it is not captured or @p pSwapChain is null.
  */
-ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireRecordedQueue = false);
+ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireVerifiedQueue = false);
 
 /**
  * @brief Main hook worker thread; probes and hooks render and audio APIs.

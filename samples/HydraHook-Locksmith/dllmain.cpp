@@ -437,7 +437,7 @@ namespace
 			}
 			if (!queue && !s.missingQueueLogged)
 			{
-				HydraHookEngineLogInfo("Locksmith needs a verified presentation queue; load at startup or wait for swap-chain recreation");
+				HydraHookEngineLogInfo("Locksmith is waiting for a verified presentation queue");
 				s.missingQueueLogged = true;
 			}
 			if (queue)
@@ -450,10 +450,11 @@ namespace
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
 			return;
+	ComPtr<ID3D12CommandQueue> observed;
+	if (FAILED(chain->GetDevice(IID_PPV_ARGS(&observed))))
+		observed.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
 		if (s.usingRuntimeQueue)
 		{
-			ComPtr<ID3D12CommandQueue> observed;
-			observed.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
 			if (observed.Get() == s.queue.Get())
 			{
 				s.usingRuntimeQueue = false;
@@ -475,6 +476,8 @@ namespace
 				}
 			}
 		}
+	else if (observed.Get() != s.queue.Get())
+		return;
 		SampleKeys(s);
 		const auto hr = s.capture.TryCapture();
 		if (FAILED(hr))

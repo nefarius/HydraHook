@@ -183,15 +183,14 @@ namespace
 				FAILED(candidate->GetHwnd(&window)) || window != GetForegroundWindow())
 				return;
 			ComPtr<ID3D12CommandQueue> presentQueue;
-			// A queue returned by the swap chain itself is suitable. The engine's exact
-			// creation record is the other supported source.
+			// Accept the swap chain's queue or an exact association from the engine.
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&presentQueue))))
 				presentQueue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
 			if (!presentQueue)
 			{
 				if (!probe->missingQueueLogged)
 				{
-					HydraHookEngineLogInfo("Capture probe awaiting a swap chain with a recorded presentation queue");
+					HydraHookEngineLogInfo("Capture probe awaiting a verified presentation queue");
 					probe->missingQueueLogged = true;
 				}
 				return;
@@ -203,6 +202,11 @@ namespace
 		}
 		if (probe->initialized && static_cast<IDXGISwapChain*>(probe->chain.Get()) == chain)
 		{
+			ComPtr<ID3D12CommandQueue> currentQueue;
+			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&currentQueue))))
+				currentQueue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+			if (currentQueue.Get() != probe->queue.Get())
+				return;
 			const HRESULT status = probe->capture.TryCapture();
 			if (FAILED(status))
 			{
