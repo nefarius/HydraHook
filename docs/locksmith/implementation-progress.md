@@ -15,11 +15,13 @@ The sample-level utility uses a three-slot readback ring and an explicitly suppl
 
 The synthetic host passed on Windows x64 and Win32, including blocked-queue submission, pre-overlay pixels, repeated resize, and forced device removal. Both local Locksmith recording regressions also passed. [Windows CI run](https://github.com/nefarius/HydraHook/actions/runs/46208484980)
 
+The startup probe also captured and recognized a live difficulty-4 Gothic chest on the VM. It used the recorded presentation queue and the game's 1920×1080 RGB10A2 back buffer. Both native packed formats added for live validation passed the Windows WARP tests. [Gothic test details](frame-capture.md) · [Windows CI run](https://github.com/nefarius/HydraHook/actions/runs/46217411474)
+
 ## Gameplay and remaining work
 
 One 1080p difficulty-3 door recording provided six-plate geometry and both directions for each of the six measured movements. The lab reads the positions and the current highlight from the pixels. It uses local brightness contrast around the holes and the blue-violet color of the highlighted plate. The detector uses the fixed visual layout in this clip and reads no localized text. It distinguishes an absent region, partially recognized geometry during animation, and a recognized geometry with unknown selection during a pick break. See the [mechanics investigation](puzzle-mechanics.md) and [fixture workflow](fixture-collection.md).
 
-Solving a screenshot requires explicitly supplying the action table for that lock. A single frame supplies the positions and selection, and it cannot independently validate the supplied topology. The player successfully unlocked the fixture door using the 21-move sequence. An independent chest test also confirmed a 20-move solution and atomic rejection when a linked plate would cross its boundary. This test used desktop screenshots of the VM. Live D3D12 readback in Gothic, the overlay, and measurements at 2, 5, and 10 Hz remain pending. Live guidance will need stable state detection across consecutive frames and a way to characterize or validate the lock's action table from observed movement.
+Solving a screenshot requires explicitly supplying the action table for that lock. A single frame supplies the positions and selection, and it cannot independently validate the supplied topology. The player successfully unlocked the fixture door using the 21-move sequence. An independent chest test using VM screenshots confirmed a 20-move solution and atomic rejection when a linked plate would cross its boundary. The overlay and live measurements at 2, 5, and 10 Hz remain pending. Live guidance will need stable state detection across consecutive frames and a way to characterize or validate the lock's action table from observed movement.
 
 ## Offline verification
 

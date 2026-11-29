@@ -22,7 +22,7 @@ msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 "/t:tests
 bin\x64\HydraHookD3D12CaptureTests.exe
 ```
 
-For live integration, confirm the presentation queue association in Gothic before enabling capture. The present queue is known directly in the synthetic host. HydraHook's fallback for attaching after swap-chain creation currently tracks the most recently seen direct queue on the device. Overlay integration also needs to quiesce both callbacks and drain the capture before resize or unhook.
+The synthetic host supplies a known presentation queue. HydraHook's fallback for attaching after swap-chain creation tracks the most recently seen direct queue on the device. Overlay integration needs a verified queue association and must quiesce both callbacks and drain the capture before resize or unhook.
 
 ## In-process diagnostic probe
 
@@ -35,3 +35,9 @@ $event = [System.Threading.EventWaitHandle]::OpenExisting("Local\HydraHook.Captu
 try { [void]$event.Set() } finally { $event.Dispose() }
 .\HydraHook-LocksmithLab.exe --image ".\HydraHook-capture-$gamePid.ppm"
 ```
+
+## Gothic VM result
+
+The startup probe resolved the presentation queue and captured a 1920×1080 `DXGI_FORMAT_R10G10B10A2_UNORM` frame of the difficulty-4 chest lock. Locksmith Lab recovered `0 2 3 3 -3 1` in back-to-front order, with plate 6 selected. Both matched the supplied reference screenshot. The PPM SHA-256 is `5d179f27c7a6e0ba88e617aa2592c9942eaa0e56b1bf42a49c6e327e7f0f7a3f`.
+
+After the test, HydraHook disabled its hooks and confirmed that all callbacks drained. The startup-loaded DLL remained mapped, and Gothic stayed on the lock screen. This verifies one in-process capture and callback detach on the VM. Runtime overlay integration and performance measurements remain open. [Windows CI run](https://github.com/nefarius/HydraHook/actions/runs/46217411474)
