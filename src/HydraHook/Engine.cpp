@@ -140,7 +140,7 @@ namespace
 	{
 		g_hookDestructorDetachSuppressed = true;
 		HydraHookPinWorkerModule();
-		if (logger)
+		if (logger && !std::dynamic_pointer_cast<spdlog::async_logger>(logger))
 			logger->warn("{}", reason);
 		return HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE;
 	}
@@ -418,22 +418,23 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	{
 		return explicitUnload ? HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE : RetainEngine(logger, reason);
 	};
+	// Explicit unload may block on the logger lock, so clone before taking
+	// the destroy lock. DllMain does not log: a sync warn can flush under the
+	// loader lock and delay the no-wait retain path.
+	auto logger = explicitUnload ? HydraHookCloneRegisteredLogger("api") : nullptr;
 	SrwTryExclusiveLock destroy(&g_engineDestroyLock);
 	if (!destroy)
-		return incomplete(nullptr, "Engine kept alive; another destroy is running");
+		return incomplete(logger, "Engine kept alive; another destroy is running");
 
 	PHYDRAHOOK_ENGINE engine = nullptr;
 	{
 		SrwTryExclusiveLock lock(&g_EngineHostInstancesLock);
 		if (!lock)
-			return incomplete(nullptr, "Engine kept alive; host map lock is busy");
+			return incomplete(logger, "Engine kept alive; host map lock is busy");
 		engine = FindHostEngineUnlocked(HostInstance);
 		if (!engine)
 			return HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE;
 	}
-
-	auto base = spdlog::get("HYDRAHOOK");
-	auto logger = base ? base->clone("api") : nullptr;
 
 	{
 		// Unhook holds this lock for its worker wait. Blocking here would wait
