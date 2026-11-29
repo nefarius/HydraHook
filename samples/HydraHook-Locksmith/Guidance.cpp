@@ -433,7 +433,7 @@ namespace locksmith
 			replacingPick_ = false;
 			breakConfirmed_ = false;
 		}
-		if (!view->hint || inputs_ >= 160)
+		if (!view->hint)
 		{
 			Stop();
 			return {};
@@ -449,7 +449,16 @@ namespace locksmith
 		}
 		char key = hint.key;
 		auto expected = view->expectedMove;
-		if (hint.plate != *reading.selected)
+		const bool selecting = hint.plate != *reading.selected;
+		// A route can cross the whole lock between moves. Bound navigation
+		// separately so confirmed W/S taps do not exhaust the A/D budget.
+		if (moveInputs_ >= 160 || (selecting && selectionInputs_ >= reading.positions.size() - 1))
+		{
+			inputLimitReached_ = true;
+			Stop();
+			return {};
+		}
+		if (selecting)
 		{
 			key = hint.plate < *reading.selected ? 'W' : 'S';
 			expected = reading.positions;
@@ -463,7 +472,13 @@ namespace locksmith
 		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now, reading.pickCounter};
 		previousSelected_.reset();
 		lockMissing_ = false;
-		++inputs_;
+		if (selecting)
+			++selectionInputs_;
+		else
+		{
+			++moveInputs_;
+			selectionInputs_ = 0;
+		}
 		return key;
 	}
 }

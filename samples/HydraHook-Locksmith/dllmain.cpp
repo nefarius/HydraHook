@@ -214,7 +214,8 @@ namespace
 			HydraHookEngineLogInfo("Locksmith auto tapped %c", *key);
 		}
 		else if (active && !s.automatic.Active())
-			HydraHookEngineLogInfo("Locksmith auto mode stopped after the lock reading changed");
+			HydraHookEngineLogInfo(s.automatic.InputLimitReached() ? "Locksmith auto mode reached its input limit" :
+				"Locksmith auto mode stopped after the lock reading changed");
 	}
 
 	void Work(std::stop_token stop, Session* s)

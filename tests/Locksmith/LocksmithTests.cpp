@@ -466,6 +466,58 @@ namespace
 		Check(!sample() && !run.Active(), "the lock closing after the final move ends auto mode without a timeout");
 	}
 
+	void TestAutoInputLimits()
+	{
+		using namespace std::chrono_literals;
+		AutoRun run;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, State(7, 1), 0};
+		std::optional<LearningView> view = LearningView{.plateCount = 7};
+		const auto tap = [&] {
+			for (int frame = 0; frame < 2; ++frame)
+			{
+				time += 200ms;
+				if (auto key = run.Step(reading, view, time, time + 1ms, true))
+					return key;
+			}
+			return std::optional<char>{};
+		};
+
+		run.Start();
+		for (unsigned move = 0; move < 160; ++move)
+		{
+			const std::size_t target = move % 2 ? 0 : 6;
+			const char key = reading.positions[target] == 1 ? 'A' : 'D';
+			view->hint = Hint{target, *reading.selected, key, 160 - move};
+			view->expectedMove = reading.positions;
+			(*view->expectedMove)[target] += key == 'A' ? 1 : -1;
+			while (*reading.selected != target)
+			{
+				const bool down = *reading.selected < target;
+				Check(tap() == (down ? 'S' : 'W'), "navigation is independent of the plate move budget");
+				if (down)
+					++*reading.selected;
+				else
+					--*reading.selected;
+				view->hint->selected = *reading.selected;
+			}
+			Check(tap() == key, "auto mode keeps moving after more than 160 combined inputs");
+			reading.positions = *view->expectedMove;
+		}
+		Check(!tap() && !run.Active() && run.InputLimitReached(), "the A/D move budget still stops runaway input");
+
+		run.Start();
+		for (int navigation = 0; navigation < 6; ++navigation)
+		{
+			const bool down = *reading.selected == 0;
+			view->hint = Hint{down ? 1u : 0u, *reading.selected, 'A', 1};
+			Check(tap() == (down ? 'S' : 'W'), "confirmed selection advances up to one traversal");
+			reading.selected = down ? 1u : 0u;
+		}
+		view->hint = Hint{1, 0, 'A', 1};
+		Check(!tap() && !run.Active() && run.InputLimitReached(), "a changing hint cannot navigate indefinitely");
+	}
+
 	void TestAutoPickRecovery()
 	{
 		using namespace std::chrono_literals;
@@ -565,6 +617,7 @@ int main()
 	TestGuidance();
 	TestLearning();
 	TestAutoRun();
+	TestAutoInputLimits();
 	TestAutoPickRecovery();
 	TestResumeAndAlternateProbe();
 	std::cout << "Locksmith solver and vision tests passed\n";

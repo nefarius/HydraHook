@@ -63,6 +63,7 @@ namespace locksmith
 		void Start();
 		void Stop() { active_ = false; }
 		bool Active() const { return active_; }
+		bool InputLimitReached() const { return inputLimitReached_; }
 		bool ReplacingPick() const { return active_ && replacingPick_; }
 		std::optional<PickBreak> ObservePick(const vision::Reading& reading, Time captured);
 		void Expire(Time now);
@@ -85,7 +86,9 @@ namespace locksmith
 		State previousPositions_;
 		std::optional<std::size_t> previousSelected_;
 		bool lockMissing_ = false;
-		unsigned inputs_ = 0;
+		unsigned moveInputs_ = 0;
+		std::size_t selectionInputs_ = 0;
+		bool inputLimitReached_ = false;
 		unsigned breaks_ = 0;
 		bool active_ = false;
 		bool replacingPick_ = false;
