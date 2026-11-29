@@ -27,30 +27,18 @@ SOFTWARE.
 
 #include "Overlay.h"
 #include <imgui.h>
-#include <imgui_impl_win32.h>
-#include "../HydraHook-ImGui/KeyToggle.h"
-#include "../HydraHook-ImGui/WindowProcHook.h"
+#include <cfloat>
 
-#ifndef IMGUI_IMPL_API
-#define IMGUI_IMPL_API
-#endif
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-static LRESULT OverlayMessageHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+void Overlay_PollMouse(HWND window)
 {
-	return ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
-}
-
-bool Overlay_HookWindowProc(HWND hWnd)
-{
-	auto& hook = WindowProcHook::Instance();
-	hook.SetMessageHandler(OverlayMessageHandler);
-	return hook.Hook(hWnd);
-}
-
-bool Overlay_UnhookWindowProc(void)
-{
-	return WindowProcHook::Instance().UnhookAll();
+	// The Win32 backend polls the cursor position for the foreground window.
+	// Feed the HUD's drag and collapse button without subclassing the game window.
+	auto& io = ImGui::GetIO();
+	const bool focused = window != nullptr && GetForegroundWindow() == window;
+	if (!focused)
+		io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+	const int primaryButton = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
+	io.AddMouseButtonEvent(0, focused && (GetAsyncKeyState(primaryButton) & 0x8000) != 0);
 }
 
 void Overlay_ToggleState(KeyToggle& keyToggle, int key, bool& toggle)
@@ -98,8 +86,14 @@ void Overlay_Render(float displayWidth, float displayHeight, const PerceptionRes
 
 void Overlay_DrawDebugHUD(const PerceptionResults& res)
 {
+	constexpr char title[] = "Perception HUD";
+	const auto& style = ImGui::GetStyle();
+	const float titleWidth = ImGui::CalcTextSize(title).x;
+	const float titleControlWidth = ImGui::GetFontSize() + 2.0f * style.FramePadding.x;
+	const float minimumWidth = titleWidth + 2.0f * (titleControlWidth + style.ItemInnerSpacing.x);
 	ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-	ImGui::Begin("Perception HUD", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(minimumWidth, 0), ImVec2(FLT_MAX, FLT_MAX));
+	ImGui::Begin(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 	ImGui::Text("Features: %d", res.featureCount);
 	ImGui::Text("Inliers: %d", res.inliers);
 	if (res.R.data)

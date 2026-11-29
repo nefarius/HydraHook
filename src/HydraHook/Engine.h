@@ -231,6 +231,9 @@ struct HookActivityTracker
 /** @brief Pins the module that contains this engine for the rest of the process. */
 bool HydraHookPinWorkerModule();
 
+/** @brief Tears down the registered engine before explicit unload. Busy failures keep the hook installed. */
+HYDRAHOOK_ERROR HydraHookEngineDestroyBeforeUnload(HMODULE host, bool (*detachFreeLibraryHook)() noexcept);
+
 /** @brief Invokes EvtHydraHookGameHooked if non-NULL. */
 #define INVOKE_HYDRAHOOK_GAME_HOOKED(_engine_, _version_)    \
     do {                                                     \

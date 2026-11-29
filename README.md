@@ -22,7 +22,7 @@ API-Hooking and rendering framework for DirectX-based games.
 
 ## Features
 
-- **Runtime injection and ejection** — No launcher required. Inject into any running DirectX process and eject via `FreeLibrary` when done. For D3D12 games already running, the core can verify the current back buffer’s queue on supported x64 DXGI builds. Other builds retain the recorded associations and the device-scoped fallback. Graceful shutdown via `ExitProcess` / `PostQuitMessage` / `FreeLibrary` hooks avoids loader-lock and unload races; the `FreeLibrary` hook exits the unloading thread via `FreeLibraryAndExitThread(..., TRUE)` so remote-thread ejectors observe a `TRUE` result.
+- **Runtime injection and ejection** — No launcher required. Inject into any running DirectX process and eject via `FreeLibrary` when done. For D3D12 games already running, the core can verify the current back buffer’s queue on supported x64 DXGI builds. Other builds retain the recorded associations and the device-scoped fallback. The `FreeLibrary` hook stops and destroys the engine before entering the loader, then exits the unloading thread via `FreeLibraryAndExitThread(..., TRUE)` so remote-thread ejectors observe a `TRUE` result.
 
 - **Unhook and rehook without unloading** — `HydraHookEngineUnhook` removes all hooks and keeps the DLL loaded; `HydraHookEngineRehook` reinstalls them and fires `EvtHydraHookGameHooked` again. Registered callback tables survive the cycle. Do not call either from `DllMain`, a hook callback, or the worker thread.
 

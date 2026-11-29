@@ -1,4 +1,5 @@
 #include <HydraHook/Engine/HydraHookD3D12Readback.h>
+#include "../../samples/common/D3D12OverlayFrames.h"
 
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -258,6 +259,33 @@ namespace
 		Check(!next.Pixels && !beforeOverlay.Pixels, "release clears the frame");
 	}
 
+	void TestOverlayFrames(Host& host)
+	{
+		using hydrahook::samples::D3D12OverlayFrames;
+		using hydrahook::samples::OverlayDrawResult;
+		D3D12OverlayFrames frames;
+		Check(frames.Initialize(host.device.Get(), host.queue.Get()), "initialize overlay frame resources");
+		ComPtr<ID3D12Resource> buffer;
+		Require(host.swapChain->GetBuffer(host.swapChain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)),
+			"get overlay target");
+		const auto gate = host.MakeFence();
+		Require(host.queue->Wait(gate.Get(), 1), "stall overlay queue");
+		ID3D12GraphicsCommandList* list = nullptr;
+		D3D12_CPU_DESCRIPTOR_HANDLE target{};
+		for (UINT index = 0; index < D3D12OverlayFrames::Count; ++index)
+		{
+			Check(frames.Begin(buffer.Get(), list, target) == OverlayDrawResult::Submitted, "overlay uses an idle slot");
+			Check(frames.Submit(buffer.Get()) == OverlayDrawResult::Submitted, "queue an overlay slot without waiting");
+		}
+		Check(frames.Begin(buffer.Get(), list, target) == OverlayDrawResult::GpuBusy, "overlay skips when every slot is live");
+		Check(!frames.Wait(0ms), "zero-timeout drain leaves outstanding resources intact");
+		Require(gate->Signal(1), "release the overlay queue");
+		Check(frames.Wait(2s), "drain all overlay slots");
+		Check(frames.Begin(buffer.Get(), list, target) == OverlayDrawResult::Submitted, "reuse a retired overlay slot");
+		Check(frames.Submit(buffer.Get()) == OverlayDrawResult::Submitted, "submit after overlay recovery");
+		Check(frames.Wait(2s), "drain recovered overlay");
+	}
+
 	void TestSwapChainReplacement(Host& host, PHYDRAHOOK_D3D12_READBACK& capture)
 	{
 		Require(CreateReadback(host, &capture), "create readback before replacing the chain");
@@ -327,6 +355,7 @@ int main()
 	Host host;
 	PHYDRAHOOK_D3D12_READBACK capture = nullptr;
 	TestBoundedCapture(host, capture);
+	TestOverlayFrames(host);
 	TestSwapChainReplacement(host, capture);
 	TestResize(host, capture);
 	TestDeviceRemoval(host, capture);

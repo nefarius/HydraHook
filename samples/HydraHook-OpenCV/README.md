@@ -1,5 +1,7 @@
 # HydraHook-OpenCV
 
+D3D12 overlay submissions use separate fenced frame slots. Readback worker contention can skip capture without dropping the HUD draw. The `OpenCV D3D12 overlay draws` log line reports [submission and skip counts](../README.md#samples) every 256 recorded outcomes.
+
 Direct3D 11 and Direct3D 12 sample that reads the back buffer asynchronously and runs an OpenCV perception pipeline.
 
 ## About
@@ -13,9 +15,9 @@ The sample copies D3D11 frames through staging textures. On D3D12 it uses the [p
 - tracks them with Lucas-Kanade optical flow
 - estimates motion with a RANSAC essential matrix and recovers a pose trail
 
-An ImGui debug HUD draws the trail and feature counts. Press `F12` to toggle it. If the window hook cannot attach during initialization or rebuild, the HUD keeps rendering and retries input attachment on later Presents. The D3D12 hook and ImGui overlay are x64-only; the x86 build enables D3D11 only. D3D11 works on x86 and x64.
+An ImGui debug HUD draws the trail and feature counts. Press `F12` to toggle it. The HUD keeps enough width for its title and polls the primary mouse button while the game is foreground to support dragging and collapsing the window. Perception runs on the sample's joinable worker with OpenCV's internal parallelism disabled so its scheduler releases no work after unload. The D3D12 hook and ImGui overlay are x64-only. D3D11 works on x86 and x64.
 
-Sample state (capture resources, worker thread, perception pipeline, `F12` toggle) lives in the engine's custom context memory, not in globals. It is constructed on the first announced D3D11 or D3D12 renderer (later announcements reuse it) and destroyed in `EvtHydraHookGamePostUnhook` after the worker is stopped. A stopped worker alone does not confirm cleanup: the context and its resources are retained if the engine's callback drain timed out, the window procedure has not drained, or the D3D12 GPU wait fails. After a rehook, the next setup attempts to release the leftover resources and restarts the worker in the same context only if that cleanup succeeds (the context is never destroyed while callbacks are live). If cleanup fails, later Presents do not retry setup; another unhook and rehook is required for a new attempt. The engine frees the memory on destroy without running the destructor.
+Sample state (capture resources, worker thread, perception pipeline, `F12` toggle) lives in the engine's custom context memory. It is constructed on the first announced D3D11 or D3D12 renderer (later announcements reuse it) and destroyed in `EvtHydraHookGamePostUnhook` after the worker is stopped. The context and its resources are retained if the engine's callback drain times out or the D3D12 GPU wait fails. After a rehook, the next setup attempts to release the leftover resources and restarts the worker in the same context only if that cleanup succeeds (the context is never destroyed while callbacks are live). If cleanup fails, later Presents do not retry setup. Another unhook and rehook is required for a new attempt. The engine frees the memory on destroy without running the destructor.
 
 ## Building
 

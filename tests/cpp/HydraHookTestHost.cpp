@@ -4,6 +4,7 @@
 #include "HydraHook/Engine/HydraHookDirect3D11.h"
 
 extern "C" HYDRAHOOK_D3D_VERSION HydraHookEngineGameVersionForTest(PHYDRAHOOK_ENGINE engine);
+extern "C" void HydraHookEngineSetLifecycleLockForTest(PHYDRAHOOK_ENGINE engine, BOOL acquire);
 
 struct HydraHookTestState
 {
@@ -19,6 +20,17 @@ struct HydraHookTestState
 
 static HydraHookTestState g_state = {};
 static PHYDRAHOOK_ENGINE g_engine = nullptr;
+static volatile LONG* g_detachResult = nullptr;
+
+extern "C" __declspec(dllexport) void HydraHookTest_SetDetachResult(volatile LONG* result)
+{
+    g_detachResult = result;
+}
+
+extern "C" __declspec(dllexport) void HydraHookTest_SetLifecycleLock(BOOL acquire)
+{
+    HydraHookEngineSetLifecycleLockForTest(g_engine, acquire);
+}
 
 extern "C" __declspec(dllexport) HydraHookTestState* HydraHookTest_GetState(void)
 {
@@ -123,7 +135,11 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
         }
         break;
     case DLL_PROCESS_DETACH:
-        HydraHookEngineDestroy(instance);
+        {
+            const auto result = HydraHookEngineDestroy(instance);
+            if (g_detachResult)
+                InterlockedExchange(g_detachResult, static_cast<LONG>(result));
+        }
         break;
     default:
         break;

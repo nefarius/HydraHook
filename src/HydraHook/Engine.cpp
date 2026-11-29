@@ -79,6 +79,7 @@ SOFTWARE.
 // 
 static std::mutex g_EngineHostInstancesMutex;
 static std::map<HMODULE, PHYDRAHOOK_ENGINE> g_EngineHostInstances;
+static SRWLOCK g_engineDestroyLock = SRWLOCK_INIT;
 
 namespace
 {
@@ -408,14 +409,23 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRA
 	return HYDRAHOOK_ERROR_NONE;
 }
 
-HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
+static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibraryHook)() noexcept)
 {
+	const bool explicitUnload = detachFreeLibraryHook != nullptr;
+	const auto incomplete = [explicitUnload](const std::shared_ptr<spdlog::logger>& logger, const char* reason)
+	{
+		return explicitUnload ? HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE : RetainEngine(logger, reason);
+	};
+	LifecycleTryGuard destroy(&g_engineDestroyLock);
+	if (!destroy)
+		return incomplete(nullptr, "Engine kept alive; another destroy is running");
+
 	PHYDRAHOOK_ENGINE engine = nullptr;
 	{
 		std::unique_lock<std::mutex> lock(g_EngineHostInstancesMutex, std::try_to_lock);
 		if (!lock.owns_lock())
 		{
-			return RetainEngine(nullptr, "Engine kept alive; host map lock is busy");
+			return incomplete(nullptr, "Engine kept alive; host map lock is busy");
 		}
 		const auto it = g_EngineHostInstances.find(HostInstance);
 		if (it == g_EngineHostInstances.end())
@@ -433,8 +443,17 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
 		// under the loader lock, so a busy lock keeps the engine allocated.
 		LifecycleTryGuard lifecycle(&engine->LifecycleLock);
 		if (!lifecycle)
-			return RetainEngine(logger, "Engine kept alive; lifecycle lock is busy");
-		PerformShutdownCleanup(engine, ShutdownOrigin::DllMainProcessDetach);
+			return incomplete(logger, "Engine kept alive; lifecycle lock is busy");
+		if (explicitUnload)
+		{
+			engine->RehookDisabled.store(true, std::memory_order_release);
+			engine->FreeLibraryHookActive.store(true, std::memory_order_release);
+			PerformShutdownCleanup(engine, ShutdownOrigin::FreeLibraryHook);
+		}
+		else
+		{
+			PerformShutdownCleanup(engine, ShutdownOrigin::DllMainProcessDetach);
+		}
 	}
 
 	// DllMain cannot wait: the worker may need the loader lock. A finished
@@ -443,7 +462,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
 	{
 		LifecycleTryGuard lifecycle(&engine->LifecycleLock);
 		if (!lifecycle)
-			return RetainEngine(logger, "Engine kept alive; lifecycle lock is busy");
+			return incomplete(logger, "Engine kept alive; lifecycle lock is busy");
 
 		const bool onWorker = engine->EngineThread != nullptr
 			&& GetThreadId(engine->EngineThread) == GetCurrentThreadId();
@@ -451,7 +470,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
 		if (!workerExited && !onWorker)
 			workerExited = WaitForSingleObject(engine->EngineThread, 0) == WAIT_OBJECT_0;
 		if (!workerExited)
-			return RetainEngine(logger, "Engine kept alive; worker is still running");
+			return incomplete(logger, "Engine kept alive; worker is still running");
 	}
 
 	// TerminateThread can signal the worker before it closes the tracker.
@@ -459,37 +478,37 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
 	// callback cannot pass the check and then enter.
 	HookActivityTracker::shutdown();
 	if (!HookActivityTracker::drain(0))
-		return RetainEngine(logger, "Engine kept alive; hook callbacks are still running");
+		return incomplete(logger, "Engine kept alive; hook callbacks are still running");
 
 	{
 		// A rehook callback takes this lock while it replaces the worker. Trying
 		// again here, after the exited-worker check, catches that replacement.
 		LifecycleTryGuard lifecycle(&engine->LifecycleLock);
 		if (!lifecycle)
-			return RetainEngine(logger, "Engine kept alive; lifecycle lock is busy");
+			return incomplete(logger, "Engine kept alive; lifecycle lock is busy");
 
 		if (!HydraHookIpcAbandonRehookWait(engine))
-			return RetainEngine(logger, "Engine kept alive; rehook callback is running");
+			return incomplete(logger, "Engine kept alive; rehook callback is running");
 
 		if (engine->EngineThread != nullptr
-			&& WaitForSingleObject(engine->EngineThread, 0) == WAIT_TIMEOUT)
-			return RetainEngine(logger, "Engine kept alive; worker is still running");
+			&& WaitForSingleObject(engine->EngineThread, 0) != WAIT_OBJECT_0)
+			return incomplete(logger, "Engine kept alive; worker is still running");
 	}
-
-	g_hookDestructorDetachSuppressed = false;
 
 	bool lastEngine = false;
 	{
 		std::unique_lock<std::mutex> lock(g_EngineHostInstancesMutex, std::try_to_lock);
 		if (!lock.owns_lock())
 		{
-			if (logger)
-				logger->warn("Engine kept alive; host map lock is busy");
-			return HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE;
+			return incomplete(logger, "Engine kept alive; host map lock is busy");
 		}
+		// No remaining contention checks can abort after the eject hook is removed.
+		if (explicitUnload && !detachFreeLibraryHook())
+			return HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE;
 		g_EngineHostInstances.erase(HostInstance);
 		lastEngine = g_EngineHostInstances.empty();
 	}
+	g_hookDestructorDetachSuppressed = false;
 
 	if (logger)
 		logger->info("Freeing remaining resources");
@@ -548,9 +567,29 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
 	return HYDRAHOOK_ERROR_NONE;
 }
 
+HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineDestroy(HMODULE HostInstance)
+{
+	return DestroyEngine(HostInstance, nullptr);
+}
+
+HYDRAHOOK_ERROR HydraHookEngineDestroyBeforeUnload(HMODULE host, bool (*detachFreeLibraryHook)() noexcept)
+{
+	return DestroyEngine(host, detachFreeLibraryHook);
+}
+
 extern "C" HYDRAHOOK_D3D_VERSION HydraHookEngineGameVersionForTest(PHYDRAHOOK_ENGINE engine)
 {
 	return engine != nullptr ? engine->GameVersion : HydraHookDirect3DVersionUnknown;
+}
+
+extern "C" void HydraHookEngineSetLifecycleLockForTest(PHYDRAHOOK_ENGINE engine, BOOL acquire)
+{
+	if (!engine)
+		return;
+	if (acquire)
+		AcquireSRWLockExclusive(&engine->LifecycleLock);
+	else
+		ReleaseSRWLockExclusive(&engine->LifecycleLock);
 }
 
 HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineUnhook(PHYDRAHOOK_ENGINE Engine)

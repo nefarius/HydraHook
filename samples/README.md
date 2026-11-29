@@ -1,5 +1,18 @@
 # Samples
 
+The D3D12 OpenCV and Locksmith overlays log a `D3D12 overlay draws` summary every 256 recorded draw outcomes. Each uses four fenced frame slots so a busy slot does not block or require reusing GPU-owned resources.
+
+| Counter | Meaning |
+|---------|---------|
+| `submitted` | Overlay commands were submitted and the completion fence was signaled |
+| `gpu-busy` | The next frame slot was still in use by the GPU |
+| `worker-busy` | The render callback could not acquire the worker's shared state lock |
+| `inactive` | The overlay session was unavailable, uninitialized, or transitioning |
+| `queue` | The sample could not confirm the expected presentation queue |
+| `hidden` | The HUD was disabled or there was no current hint to draw |
+| `graphics-error` | A graphics operation failed before a successful submission |
+| `signal-failed` | The queue rejected the completion fence signal |
+
 This folder contains sample libraries that demonstrate how to render custom content using HydraHook, along with their development tools.
 
 ## Available samples
@@ -13,7 +26,7 @@ This folder contains sample libraries that demonstrate how to render custom cont
 | [HydraHook-LocksmithLab](HydraHook-LocksmithLab/) | Offline solver lab that reads positions and the highlighted plate in the calibrated four- through seven-plate layouts and solves puzzles with a supplied action table |
 | [HydraHook-Locksmith](HydraHook-Locksmith/) | x64 D3D12 overlay for calibrated Gothic 1 Remake locks. It uses a supplied action table or learns effects from observed taps when `Locksmith-profile.txt` is absent |
 
-Locksmith and OpenCV use the [public D3D12 readback API](../docs/locksmith/frame-capture.md), which is exercised by a synthetic WARP host. OpenCV retries transient window input-hook failures independently of rendering.
+Locksmith and OpenCV use the [public D3D12 readback API](../docs/locksmith/frame-capture.md), which is exercised by a synthetic WARP host. OpenCV polls HUD input so its DLL can be ejected and reloaded at runtime.
 
 The D3D12 samples check the current back buffer’s queue before submitting work. If a swap chain uses multiple queues, a sample submits only on frames that match its initialized queue.
 

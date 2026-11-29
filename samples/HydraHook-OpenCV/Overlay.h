@@ -32,6 +32,5 @@ SOFTWARE.
 
 void Overlay_Render(float displayWidth, float displayHeight, const PerceptionResults& res);
 void Overlay_DrawDebugHUD(const PerceptionResults& res);
-bool Overlay_HookWindowProc(HWND hWnd);
-bool Overlay_UnhookWindowProc(void);
+void Overlay_PollMouse(HWND window);
 void Overlay_ToggleState(KeyToggle& keyToggle, int key, bool& toggle);

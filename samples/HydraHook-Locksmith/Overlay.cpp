@@ -1,4 +1,5 @@
 #include "Overlay.h"
+#include "../common/D3D12OverlayFrames.h"
 
 #include "vision/LockInterface.h"
 
@@ -6,6 +7,8 @@
 #include <imgui_impl_dx12.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -14,6 +17,8 @@
 namespace locksmith
 {
 	using Microsoft::WRL::ComPtr;
+	using hydrahook::samples::OverlayDrawResult;
+	using hydrahook::samples::D3D12OverlayFrames;
 
 	namespace
 	{
@@ -70,28 +75,32 @@ namespace locksmith
 				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", view.learned, view.plateCount * 2);
 				std::snprintf(instruction, sizeof(instruction), "%s", view.settling ? "Waiting for plates" : "No move found");
 			}
-			draw->AddRectFilled({1150, 790}, {1457, 878}, IM_COL32(18, 16, 12, 225), 5);
-			draw->AddRectFilled({1150, 790}, {1154, 878}, accent, 2);
-			draw->AddText(nullptr, 20.0f, {1168, 803}, IM_COL32(242, 236, 220, 255), title);
-			draw->AddText(nullptr, 23.0f, {1168, 831}, accent, instruction);
-			draw->AddText(nullptr, 15.0f, {1168, 856}, IM_COL32(242, 236, 220, 255),
-				automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume");
+			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
+			auto* font = ImGui::GetFont();
+			constexpr float titleSize = 20.0f, instructionSize = 23.0f, controlsSize = 15.0f;
+			const float textWidth = (std::max)({
+				font->CalcTextSizeA(titleSize, FLT_MAX, 0, title).x,
+				font->CalcTextSizeA(instructionSize, FLT_MAX, 0, instruction).x,
+				font->CalcTextSizeA(controlsSize, FLT_MAX, 0, controls).x
+			});
+			constexpr float padding = 18.0f;
+			const float width = (std::max)(307.0f, textWidth + 2.0f * padding);
+			const float left = (std::min)(1150.0f, 1488.0f - width);
+			const float textLeft = left + padding;
+			draw->AddRectFilled({left, 790}, {left + width, 878}, IM_COL32(18, 16, 12, 225), 5);
+			draw->AddRectFilled({left, 790}, {left + 4.0f, 878}, accent, 2);
+			draw->AddText(font, titleSize, {textLeft, 803}, IM_COL32(242, 236, 220, 255), title);
+			draw->AddText(font, instructionSize, {textLeft, 831}, accent, instruction);
+			draw->AddText(font, controlsSize, {textLeft, 856}, IM_COL32(242, 236, 220, 255), controls);
 		}
 	}
 
 	struct Overlay::Renderer
 	{
 		ComPtr<ID3D12Device> device;
-		ComPtr<ID3D12CommandQueue> queue;
-		ComPtr<ID3D12CommandAllocator> allocator;
-		ComPtr<ID3D12GraphicsCommandList> list;
+		D3D12OverlayFrames frames;
 		ComPtr<ID3D12DescriptorHeap> textures;
-		ComPtr<ID3D12DescriptorHeap> target;
-		ComPtr<ID3D12Resource> inFlight;
-		ComPtr<ID3D12Fence> fence;
 		ImGuiContext* context = nullptr;
-		std::uint64_t submitted = 0;
-		bool pendingSignal = false;
 		bool backendReady = false;
 
 		~Renderer()
@@ -118,7 +127,6 @@ namespace locksmith
 		if (renderer_)
 			return false;
 		auto renderer = std::make_unique<Renderer>();
-		renderer->queue = &queue;
 		DXGI_SWAP_CHAIN_DESC1 desc{};
 		if (FAILED(chain.GetDesc1(&desc)) || desc.Width != vision::CalibratedWidth ||
 			desc.Height != vision::CalibratedHeight ||
@@ -126,17 +134,10 @@ namespace locksmith
 			return false;
 
 		auto* device = renderer->device.Get();
-		D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
-		if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&renderer->target))))
-			return false;
-		heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-		heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+		D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+			D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
 		if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&renderer->textures))) ||
-			FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&renderer->allocator))) ||
-			FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, renderer->allocator.Get(),
-				nullptr, IID_PPV_ARGS(&renderer->list))) ||
-			FAILED(renderer->list->Close()) ||
-			FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&renderer->fence))))
+			!renderer->frames.Initialize(device, &queue))
 			return false;
 
 		ContextScope restore(ImGui::GetCurrentContext());
@@ -149,7 +150,7 @@ namespace locksmith
 		ImGui_ImplDX12_InitInfo init{};
 		init.Device = device;
 		init.CommandQueue = &queue;
-		init.NumFramesInFlight = 1;
+		init.NumFramesInFlight = D3D12OverlayFrames::Count;
 		init.RTVFormat = desc.Format;
 		init.SrvDescriptorHeap = renderer->textures.Get();
 		init.SrvDescriptorAllocFn = [](ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu,
@@ -167,17 +168,17 @@ namespace locksmith
 		return true;
 	}
 
-	void Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic)
+	OverlayDrawResult Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic)
 	{
 		auto& r = *renderer_;
-		const auto completed = r.fence->GetCompletedValue();
-		if (completed == UINT64_MAX || completed < r.submitted || r.pendingSignal)
-			return;
-		r.inFlight.Reset();
 		ComPtr<ID3D12Resource> buffer;
-		if (FAILED(chain.GetBuffer(chain.GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer))) ||
-			FAILED(r.allocator->Reset()) || FAILED(r.list->Reset(r.allocator.Get(), nullptr)))
-			return;
+		if (FAILED(chain.GetBuffer(chain.GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer))))
+			return OverlayDrawResult::GraphicsError;
+		ID3D12GraphicsCommandList* list = nullptr;
+		D3D12_CPU_DESCRIPTOR_HANDLE target{};
+		const auto result = r.frames.Begin(buffer.Get(), list, target);
+		if (result != OverlayDrawResult::Submitted)
+			return result;
 
 		ContextScope active(r.context);
 		auto& io = ImGui::GetIO();
@@ -188,44 +189,26 @@ namespace locksmith
 		DrawHint(view, automatic);
 		ImGui::Render();
 
-		const auto target = r.target->GetCPUDescriptorHandleForHeapStart();
-		r.device->CreateRenderTargetView(buffer.Get(), nullptr, target);
+
 		D3D12_RESOURCE_BARRIER barrier{};
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barrier.Transition = {buffer.Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
-		r.list->ResourceBarrier(1, &barrier);
-		r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+		list->ResourceBarrier(1, &barrier);
+		list->OMSetRenderTargets(1, &target, FALSE, nullptr);
 		ID3D12DescriptorHeap* heaps[]{r.textures.Get()};
-		r.list->SetDescriptorHeaps(1, heaps);
-		ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), r.list.Get());
+		list->SetDescriptorHeaps(1, heaps);
+		ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), list);
 		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-		r.list->ResourceBarrier(1, &barrier);
-		if (FAILED(r.list->Close()))
-			return;
-		r.inFlight = std::move(buffer);
-		ID3D12CommandList* lists[]{r.list.Get()};
-		r.queue->ExecuteCommandLists(1, lists);
-		r.pendingSignal = FAILED(r.queue->Signal(r.fence.Get(), ++r.submitted));
+		list->ResourceBarrier(1, &barrier);
+		return r.frames.Submit(buffer.Get());
 	}
 
 	bool Overlay::Close(std::chrono::milliseconds timeout)
 	{
 		if (!renderer_)
 			return true;
-		auto& r = *renderer_;
-		if (r.pendingSignal && SUCCEEDED(r.device->GetDeviceRemovedReason()))
-		{
-			if (FAILED(r.queue->Signal(r.fence.Get(), r.submitted)))
-				return false;
-			r.pendingSignal = false;
-		}
-		const auto deadline = std::chrono::steady_clock::now() + timeout;
-		while (r.fence->GetCompletedValue() < r.submitted && SUCCEEDED(r.device->GetDeviceRemovedReason()))
-		{
-			if (std::chrono::steady_clock::now() >= deadline)
-				return false;
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		}
+		if (!renderer_->frames.Wait(timeout))
+			return false;
 		renderer_.reset();
 		return true;
 	}

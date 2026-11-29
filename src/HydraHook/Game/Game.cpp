@@ -139,6 +139,8 @@ static void D3D12_ReleaseQueueMaps()
 static Hook<CallConvention::stdcall_t, VOID, UINT> g_exitProcessHook;
 static Hook<CallConvention::stdcall_t, void, int> g_postQuitMessageHook;
 static Hook<CallConvention::stdcall_t, BOOL, HMODULE> g_freeLibraryHook;
+static std::atomic<HMODULE> g_freeLibraryTarget{nullptr};
+static std::atomic<HMODULE> g_freeLibraryHost{nullptr};
 
 //
 // Per-run worker state. File scope so hook lambdas can reach it and so every
@@ -301,6 +303,10 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 			// Never terminate on a manual unhook: the caller keeps the engine and can retry
 			logger->error("Thread hasn't finished clean-up within expected time, unhook incomplete");
 		}
+		else if (origin == ShutdownOrigin::FreeLibraryHook)
+		{
+			logger->error("Thread hasn't finished clean-up within expected time, unload incomplete");
+		}
 		else if (origin != ShutdownOrigin::DllMainProcessDetach)
 		{
 			TerminateThread(engine->EngineThread, 0);
@@ -311,7 +317,8 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		logger->error("Unknown error, host process might crash");
 		break;
 	default:
-		if (origin != ShutdownOrigin::DllMainProcessDetach && origin != ShutdownOrigin::ManualUnhook)
+		if (origin != ShutdownOrigin::DllMainProcessDetach && origin != ShutdownOrigin::ManualUnhook
+			&& origin != ShutdownOrigin::FreeLibraryHook)
 		{
 			TerminateThread(engine->EngineThread, 0);
 		}
@@ -448,20 +455,30 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	try
 	{
 		if (!g_freeLibraryHook.is_applied())
-		g_freeLibraryHook.apply((size_t)FreeLibrary, [](HMODULE hLibModule) -> BOOL
 		{
-			if (engine && hLibModule == engine->DllModule)
+			g_freeLibraryHost.store(engine->HostInstance, std::memory_order_relaxed);
+			g_freeLibraryTarget.store(engine->DllModule, std::memory_order_release);
+			g_freeLibraryHook.apply((size_t)FreeLibrary, [](HMODULE hLibModule) -> BOOL
 			{
-				engine->FreeLibraryHookActive.store(true, std::memory_order_release);
-				PerformShutdownCleanup(engine, ShutdownOrigin::FreeLibraryHook);
-				g_freeLibraryHook.remove_nothrow();
-				// FreeLibraryAndExitThread does not return. The remote thread's exit code is
-				// this value. The injector treats 0 as a failed FreeLibrary, so report TRUE,
-				// which is what a successful FreeLibrary returns.
-				FreeLibraryAndExitThread(hLibModule, TRUE);
-			}
-			return g_freeLibraryHook.call_orig(hLibModule);
-		});
+				if (hLibModule == g_freeLibraryTarget.load(std::memory_order_acquire))
+				{
+					// Look up the engine in the destruction path. Other FreeLibrary calls
+					// can safely inspect the published module identity without an engine pointer.
+					if (HydraHookEngineDestroyBeforeUnload(g_freeLibraryHost.load(std::memory_order_relaxed),
+						[]() noexcept { return g_freeLibraryHook.remove_nothrow(); }) != HYDRAHOOK_ERROR_NONE)
+					{
+						SetLastError(ERROR_BUSY);
+						return FALSE;
+					}
+					// FreeLibraryAndExitThread does not return. The remote thread's exit code is
+					// this value. The injector treats 0 as a failed FreeLibrary, so report TRUE,
+					// which is what a successful FreeLibrary returns.
+					FreeLibraryAndExitThread(hLibModule, TRUE);
+				}
+				HookActivityTracker::Guard activity;
+				return g_freeLibraryHook.call_orig(hLibModule);
+			});
+		}
 	}
 	catch (DetourException& ex)
 	{
