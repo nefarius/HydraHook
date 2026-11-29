@@ -79,6 +79,7 @@ Before the first tagged release, the `nefarius/HydraHook` repository needs:
 ## Source constraints
 
 - Keep the public C API stable. Error codes live in `include/HydraHook/Engine/HydraHookCore.h`.
+- Treat samples as external consumers of HydraHook, including samples that link the static library. Use only public core headers under `include/HydraHook/` and public API symbols. Do not include private headers, add `src/HydraHook` to a sample's include paths, or call core internals. If a sample needs a capability the public API does not expose, add a supported public API first.
 - Shutdown and loader-lock paths use `Hook::remove_nothrow` and `HookActivityTracker::Guard`. Do not replace those with throwing `remove()` on the detach path.
 - New and edited source and config files are UTF-8 without BOM.
 - Behavior changes in the engine, the public headers, or `tests/cpp` need a matching update under `tests/cpp`.

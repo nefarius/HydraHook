@@ -1124,11 +1124,17 @@ void EvtHydraHookD3D12Present(
 	OverlayHostContext& ctx = *pCtx;
 	auto& d = ctx.d3d12;
 
-	// Retries on failure: the command queue may not be captured yet (mid-process injection)
+	ComPtr<ID3D12CommandQueue> currentQueue;
+	currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(pSwapChain));
+
+	// Retry if there is no verified queue yet, such as before an observed swap-chain creation.
 	const bool initialized = ctx.d3d12InitGuard.EnsureInitialized([&]() -> bool
 	{
+		if (!currentQueue)
+			return false;
+
 		ImGuiScope imguiInit(ctx);
-		HydraHookEngineLogInfo("Grabbing D3D12 device and command queue from swapchain");
+		HydraHookEngineLogInfo("Grabbing D3D12 device and verified presentation queue from swapchain");
 
 		if (FAILED(D3D12_DEVICE_FROM_SWAPCHAIN(pSwapChain, &d.pDevice)))
 		{
@@ -1136,13 +1142,7 @@ void EvtHydraHookD3D12Present(
 			return false;
 		}
 
-		d.pCommandQueue = HydraHookEngineGetD3D12CommandQueue(pSwapChain);
-		if (!d.pCommandQueue)
-		{
-			HydraHookEngineLogInfo("D3D12 command queue not yet captured (mid-process injection); will retry next frame");
-			D3D12_CleanupInitResources(ctx);
-			return false;
-		}
+		currentQueue.CopyTo(&d.pCommandQueue);
 
 		if (FAILED(d.pDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&d.pCommandAllocator))))
 		{
@@ -1223,6 +1223,9 @@ void EvtHydraHookD3D12Present(
 		return;
 
 	if (!BeginOverlayFrame(ctx))
+		return;
+
+	if (currentQueue.Get() != d.pCommandQueue)
 		return;
 
 	ImGuiScope imguiFrame(ctx);

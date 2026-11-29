@@ -3,7 +3,6 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
-#include "Game/Game.h"
 #include "../../samples/common/RgbReadback.h"
 
 #include <wrl/client.h>
@@ -183,15 +182,14 @@ namespace
 				FAILED(candidate->GetHwnd(&window)) || window != GetForegroundWindow())
 				return;
 			ComPtr<ID3D12CommandQueue> presentQueue;
-			// A queue returned by the swap chain itself is suitable. The engine's exact
-			// creation record is the other supported source.
+			// Accept the swap chain's queue or an exact association from the engine.
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&presentQueue))))
-				presentQueue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+				presentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 			if (!presentQueue)
 			{
 				if (!probe->missingQueueLogged)
 				{
-					HydraHookEngineLogInfo("Capture probe awaiting a swap chain with a recorded presentation queue");
+					HydraHookEngineLogInfo("Capture probe awaiting a verified presentation queue");
 					probe->missingQueueLogged = true;
 				}
 				return;
@@ -203,6 +201,11 @@ namespace
 		}
 		if (probe->initialized && static_cast<IDXGISwapChain*>(probe->chain.Get()) == chain)
 		{
+			ComPtr<ID3D12CommandQueue> currentQueue;
+			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&currentQueue))))
+				currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
+			if (currentQueue.Get() != probe->queue.Get())
+				return;
 			const HRESULT status = probe->capture.TryCapture();
 			if (FAILED(status))
 			{
@@ -222,7 +225,7 @@ namespace
 		probe->drainingResize = !CloseCapture(*probe, 1500ms);
 		if (probe->drainingResize)
 		{
-			DeferD3D12Resize(extension);
+			HydraHookEngineDeferD3D12Resize(extension);
 			HydraHookEngineLogInfo("Capture probe deferred resize while GPU work drains");
 		}
 	}
@@ -313,7 +316,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreateInternal(instance, &config, nullptr, false);
+		config.Shutdown.DisableThreadQuitMonitoring = TRUE;
+		(void)HydraHookEngineCreate(instance, &config, nullptr);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{

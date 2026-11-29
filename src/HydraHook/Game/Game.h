@@ -48,29 +48,36 @@ struct D3D12ResizePreExtension : HYDRAHOOK_EVT_PRE_EXTENSION
 	bool Deferred = false;
 };
 
-// Internal static hosts can defer a D3D12 resize while GPU work still owns a back buffer.
-inline void DeferD3D12Resize(PHYDRAHOOK_EVT_PRE_EXTENSION extension) noexcept
+// Track the live extension so the public deferral API never downcasts arbitrary input.
+struct D3D12ResizeCallbackScope
 {
-	static_cast<D3D12ResizePreExtension*>(extension)->Deferred = true;
-}
+	inline static thread_local D3D12ResizePreExtension* Current = nullptr;
+
+	explicit D3D12ResizeCallbackScope(D3D12ResizePreExtension& extension) noexcept : previous(Current)
+	{
+		Current = &extension;
+	}
+	~D3D12ResizeCallbackScope() { Current = previous; }
+	D3D12ResizeCallbackScope(const D3D12ResizeCallbackScope&) = delete;
+	D3D12ResizeCallbackScope& operator=(const D3D12ResizeCallbackScope&) = delete;
+
+private:
+	D3D12ResizePreExtension* previous;
+};
 
 ID3D12CommandQueue* GetUniformD3D12PresentQueue(UINT bufferCount, IUnknown* const* presentQueues);
-
-// Static hosts that observe startup splash threads may use process exit and explicit unload alone.
-HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE host, PHYDRAHOOK_ENGINE_CONFIG config,
-                                            PHYDRAHOOK_ENGINE* engine, bool monitorThreadQuit);
 
 /**
  * @brief Returns the D3D12 command queue associated with a swap chain.
  *
- * Checks the swap-chain map filled by the CreateSwapChain and ResizeBuffers1 hooks, then the
- * device map filled by the ExecuteCommandLists hook.
+ * Checks the recorded association, then the current back buffer's queue on a supported DXGI
+ * build, then the device map filled by the ExecuteCommandLists hook.
  *
  * @param pSwapChain The swap chain to query. May be null.
- * @param requireRecordedQueue Only accept an exact swap-chain association.
+ * @param requireVerifiedQueue Only accept an exact association for the current back buffer.
  * @return The command queue with AddRef, or nullptr if it is not captured or @p pSwapChain is null.
  */
-ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireRecordedQueue = false);
+ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireVerifiedQueue = false);
 
 /**
  * @brief Main hook worker thread; probes and hooks render and audio APIs.

@@ -22,7 +22,7 @@ API-Hooking and rendering framework for DirectX-based games.
 
 ## Features
 
-- **Runtime injection and ejection** — No launcher required. Inject into any running DirectX process and eject via `FreeLibrary` when done. Supports mid-process injection (e.g. D3D12 games already running). Graceful shutdown via `ExitProcess` / `PostQuitMessage` / `FreeLibrary` hooks avoids loader-lock and unload races; the `FreeLibrary` hook exits the unloading thread via `FreeLibraryAndExitThread(..., TRUE)` so remote-thread ejectors observe a `TRUE` result.
+- **Runtime injection and ejection** — No launcher required. Inject into any running DirectX process and eject via `FreeLibrary` when done. For D3D12 games already running, the core can verify the current back buffer’s queue on supported x64 DXGI builds. Other builds retain the recorded associations and the device-scoped fallback. Graceful shutdown via `ExitProcess` / `PostQuitMessage` / `FreeLibrary` hooks avoids loader-lock and unload races; the `FreeLibrary` hook exits the unloading thread via `FreeLibraryAndExitThread(..., TRUE)` so remote-thread ejectors observe a `TRUE` result.
 
 - **Unhook and rehook without unloading** — `HydraHookEngineUnhook` removes all hooks and keeps the DLL loaded; `HydraHookEngineRehook` reinstalls them and fires `EvtHydraHookGameHooked` again. Registered callback tables survive the cycle. Do not call either from `DllMain`, a hook callback, or the worker thread.
 
@@ -155,7 +155,7 @@ Road Redemption, 64-Bit
 
 ### DirectX 12
 
-Core Direct3D 12 hooking is built for x86 and x64. The ImGui sample's D3D12 overlay is x64-only.
+Core Direct3D 12 hooking is built for x86 and x64. Use `HydraHookEngineGetVerifiedD3D12CommandQueue` in pre-present when submitting GPU work requires an exact back-buffer queue. D3D12 pre-resize callbacks can defer resize through `HydraHookEngineDeferD3D12Resize` while outstanding work drains. A startup host can set `Shutdown.DisableThreadQuitMonitoring` when a splash thread can exit before the game does. Initialize `HYDRAHOOK_ENGINE_CONFIG` with `HYDRAHOOK_ENGINE_CONFIG_INIT` to set its size. The addition of `Size` changes the binary layout, so rebuild consumers compiled against the earlier config before using them with this release. The ImGui sample's D3D12 overlay is x64-only.
 
 BEHEMOTH, 64-Bit
 

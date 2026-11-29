@@ -3,7 +3,6 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
-#include "Game/Game.h"
 #include "../common/RgbReadback.h"
 #include "Overlay.h"
 
@@ -427,7 +426,7 @@ namespace
 				return;
 			ComPtr<ID3D12CommandQueue> queue;
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&queue))))
-				queue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+				queue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 			if (!queue && s.allowRuntimeQueue && !s.runtimeQueueChanged)
 			{
 				queue.Attach(HydraHookEngineGetD3D12CommandQueue(chain));
@@ -437,7 +436,7 @@ namespace
 			}
 			if (!queue && !s.missingQueueLogged)
 			{
-				HydraHookEngineLogInfo("Locksmith needs a verified presentation queue; load at startup or wait for swap-chain recreation");
+				HydraHookEngineLogInfo("Locksmith is waiting for a verified presentation queue");
 				s.missingQueueLogged = true;
 			}
 			if (queue)
@@ -450,10 +449,11 @@ namespace
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
 			return;
+	ComPtr<ID3D12CommandQueue> observed;
+	if (FAILED(chain->GetDevice(IID_PPV_ARGS(&observed))))
+		observed.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 		if (s.usingRuntimeQueue)
 		{
-			ComPtr<ID3D12CommandQueue> observed;
-			observed.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
 			if (observed.Get() == s.queue.Get())
 			{
 				s.usingRuntimeQueue = false;
@@ -475,6 +475,8 @@ namespace
 				}
 			}
 		}
+	else if (observed.Get() != s.queue.Get())
+		return;
 		SampleKeys(s);
 		const auto hr = s.capture.TryCapture();
 		if (FAILED(hr))
@@ -500,7 +502,7 @@ namespace
 		}
 		session->drainingResize = !CloseGraphics(*session);
 		if (session->drainingResize)
-			DeferD3D12Resize(extension);
+			HydraHookEngineDeferD3D12Resize(extension);
 	}
 
 	void PostResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_POST_EXTENSION)
@@ -577,7 +579,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreateInternal(instance, &config, nullptr, !startup);
+		config.Shutdown.DisableThreadQuitMonitoring = startup;
+		(void)HydraHookEngineCreate(instance, &config, nullptr);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{

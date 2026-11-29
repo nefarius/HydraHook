@@ -108,6 +108,9 @@ namespace
         HYDRAHOOK_ENGINE_CONFIG config;
         std::memset(&config, 0xAB, sizeof(config));
         HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+        Check(config.Size == sizeof(config), "engine config initializer sets size", __FILE__, __LINE__);
+        Check(config.Shutdown.DisableThreadQuitMonitoring == FALSE,
+              "thread quit monitoring enabled by default", __FILE__, __LINE__);
         Check(config.Logging.IsEnabled == TRUE, "logging enabled by default", __FILE__, __LINE__);
         Check(config.Logging.FilePath != nullptr &&
               std::strcmp(config.Logging.FilePath, "%TEMP%\\HydraHook.log") == 0,
@@ -151,6 +154,12 @@ namespace
         Check(HydraHookEngineCreate(GetModuleHandleA(nullptr), nullptr, nullptr) ==
               HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE,
               "create rejects null config", __FILE__, __LINE__);
+        const SIZE_T configSize = config.Size;
+        config.Size = offsetof(HYDRAHOOK_ENGINE_CONFIG, Shutdown);
+        Check(HydraHookEngineCreate(GetModuleHandleA(nullptr), &config, nullptr) ==
+              HYDRAHOOK_ERROR_INVALID_ENGINE_CONFIG,
+              "create rejects a config missing required fields", __FILE__, __LINE__);
+        config.Size = configSize;
         Check(HydraHookEngineCreate(nullptr, &config, nullptr) == HYDRAHOOK_ERROR_GET_MODULE_HANDLE_FAILED,
               "create rejects null module", __FILE__, __LINE__);
         Check(HydraHookEngineCreate(reinterpret_cast<HMODULE>(static_cast<uintptr_t>(0x1)), &config, nullptr) ==
@@ -1608,15 +1617,24 @@ namespace
 
     void TestThreadQuitOptOut()
     {
-        HYDRAHOOK_ENGINE_CONFIG config;
+        struct FutureConfig
+        {
+            HYDRAHOOK_ENGINE_CONFIG Base;
+            ULONG_PTR Extra;
+        } future{};
+        auto& config = future.Base;
         HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
+        config.Size = sizeof(future);
         config.Logging.IsEnabled = FALSE;
+        config.Shutdown.DisableThreadQuitMonitoring = TRUE;
         const HMODULE self = GetModuleHandleW(nullptr);
         PHYDRAHOOK_ENGINE engine = nullptr;
-        Check(HydraHookEngineCreateInternal(self, &config, &engine, false) == HYDRAHOOK_ERROR_NONE,
-              "engine starts with thread quit monitoring disabled", __FILE__, __LINE__);
+        Check(HydraHookEngineCreate(self, &config, &engine) == HYDRAHOOK_ERROR_NONE,
+              "engine accepts a newer config with thread quit monitoring disabled", __FILE__, __LINE__);
         if (!engine)
             return;
+        Check(engine->EngineConfig.Size == sizeof(HYDRAHOOK_ENGINE_CONFIG),
+              "engine keeps only the config bytes it understands", __FILE__, __LINE__);
 
         HydraHookIpcStatus status{};
         Check(WaitForEngineIpc(self, HydraHookIpcStateRunning, &status, 5000),
@@ -1784,8 +1802,17 @@ static void TestD3D12ResizeQueues()
     D3D12ResizePreExtension pre{};
     HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&pre, nullptr, nullptr);
     Check(!pre.Deferred, "D3D12 resize proceeds by default", __FILE__, __LINE__);
-    DeferD3D12Resize(&pre);
-    Check(pre.Deferred, "static host can defer a D3D12 resize", __FILE__, __LINE__);
+    Check(!HydraHookEngineDeferD3D12Resize(&pre) && !pre.Deferred,
+        "defer rejects an inactive extension", __FILE__, __LINE__);
+    {
+        D3D12ResizeCallbackScope callback(pre);
+        HYDRAHOOK_EVT_PRE_EXTENSION other{};
+        Check(!HydraHookEngineDeferD3D12Resize(&other) && !pre.Deferred,
+            "defer rejects extensions from other callbacks", __FILE__, __LINE__);
+        Check(HydraHookEngineDeferD3D12Resize(&pre) && pre.Deferred,
+            "public API defers the active D3D12 resize", __FILE__, __LINE__);
+    }
+    Check(!HydraHookEngineDeferD3D12Resize(&pre), "defer rejects expired callbacks", __FILE__, __LINE__);
     Check(!GetUniformD3D12PresentQueue(0, nullptr), "missing queue list has no exact association", __FILE__, __LINE__);
 
     using Microsoft::WRL::ComPtr;
@@ -1814,12 +1841,67 @@ static void TestD3D12ResizeQueues()
     Check(!GetUniformD3D12PresentQueue(2, mixed), "mixed resize queues have no single owner", __FILE__, __LINE__);
     mixed[1] = nullptr;
     Check(!GetUniformD3D12PresentQueue(2, mixed), "missing buffer queue prevents an exact association", __FILE__, __LINE__);
+
+    // No engine is active, so only the private getter can resolve this chain.
+    const HWND window = CreateWindowExW(0, L"STATIC", L"HydraHook queue lookup", WS_OVERLAPPEDWINDOW,
+        0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(window != nullptr, "window for late D3D12 queue lookup", __FILE__, __LINE__);
+    if (!window)
+        return;
+    DXGI_SWAP_CHAIN_DESC1 swapDesc{};
+    swapDesc.Width = 64;
+    swapDesc.Height = 64;
+    swapDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    swapDesc.SampleDesc.Count = 1;
+    swapDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    swapDesc.BufferCount = 2;
+    swapDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    ComPtr<IDXGISwapChain1> chain;
+    const auto hr = factory->CreateSwapChainForHwnd(first.Get(), window, &swapDesc, nullptr, nullptr, &chain);
+    Check(SUCCEEDED(hr), "swap chain for late D3D12 queue lookup", __FILE__, __LINE__);
+    if (SUCCEEDED(hr))
+    {
+        // Identify the VM binary independently of the CodeView check used by core.
+        bool expectedPrivateGetter = false;
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleW(L"dxgi.dll"));
+        if (image)
+        {
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+            expectedPrivateGetter = nt->FileHeader.TimeDateStamp == 0xa95b76fb;
+        }
+#endif
+        resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
+        Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
+            "strict late lookup only resolves the supported DXGI binary", __FILE__, __LINE__);
+        resolved.Attach(HydraHookEngineGetD3D12CommandQueue(chain.Get()));
+        Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
+            "public late lookup agrees when there is no captured device queue", __FILE__, __LINE__);
+
+        if (expectedPrivateGetter)
+        {
+            ComPtr<IDXGISwapChain3> chain3;
+            const UINT nodes[]{1, 1};
+            IUnknown* secondQueues[]{second.Get(), second.Get()};
+            const bool resized = SUCCEEDED(chain.As(&chain3)) && SUCCEEDED(chain3->ResizeBuffers1(
+                2, 72, 72, DXGI_FORMAT_UNKNOWN, 0, nodes, secondQueues));
+            Check(resized, "reassign both buffers to the second queue", __FILE__, __LINE__);
+            if (resized)
+            {
+                resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
+                Check(resolved.Get() == second.Get(), "late lookup reflects queue reassignment", __FILE__, __LINE__);
+            }
+        }
+    }
+    chain.Reset();
+    DestroyWindow(window);
 }
 
 int main()
 {
     TestInitHelpers();
-    Check(GetD3D12CommandQueueForSwapChain(nullptr, true) == nullptr,
+    Check(HydraHookEngineGetVerifiedD3D12CommandQueue(nullptr) == nullptr,
           "strict D3D12 queue lookup rejects a missing swap chain", __FILE__, __LINE__);
     TestD3D12ResizeQueues();
     TestEngineHandles();

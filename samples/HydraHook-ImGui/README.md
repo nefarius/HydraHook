@@ -16,6 +16,8 @@ Build the project, then inject `HydraHook-ImGui.dll` into a target process using
 
 Replace `hl2.exe` with your target process name.
 
+The D3D12 overlay starts once HydraHook verifies the presentation queue. On DXGI builds without late queue verification, HydraHook must observe swap-chain creation or a resize that supplies one queue for all buffers. The overlay skips any frame whose verified queue differs from the queue it initialized with.
+
 ## Input
 
 - Mouse and keyboard messages reach ImGui through a per-window `WNDPROC` hook (`WindowProcHook.h`). It uses `SetWindowLongPtrW` and forwards to the original procedure with `CallWindowProcW`.

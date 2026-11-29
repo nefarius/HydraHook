@@ -30,7 +30,7 @@ Press **Ctrl+Shift+F8** while a lock hint is visible to start auto mode. It send
 
 After reloading a save in the same Gothic session, reopen the same lock and press **Ctrl+Shift+F7** to resume auto mode with the previous model. Use F7 only for the same lock because nearby locks can share a plate count. The last model stays in memory while the DLL is loaded. When learning resumes after a break, it prefers untried probes and uses previously failed directions only when it has no untried route available.
 
-Inject `HydraHook-Locksmith.dll` at runtime when Gothic will create or reassign its swap chain's presentation queue while the DLL is attached. By default, capture starts only when DXGI supplies the queue directly or HydraHook records an exact association. To guarantee access to swap-chain creation, start the game with the launcher from the same directory as the DLL.
+Inject `HydraHook-Locksmith.dll` into a running Gothic process. On a supported DXGI build, HydraHook can verify the existing swap chain’s queue. On other builds, capture starts when the swap chain provides the queue or HydraHook records an exact association. The startup launcher can observe swap-chain creation on those builds. The sample uses the public queue and resize APIs. When loaded at startup, it sets `Shutdown.DisableThreadQuitMonitoring` so a splash thread can exit independently.
 
 ```powershell
 .\HydraHook-LaunchCaptureProbe.exe --locksmith 'C:\path\to\G1R-Win64-Shipping.exe'

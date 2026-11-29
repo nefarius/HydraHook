@@ -208,14 +208,41 @@ HYDRAHOOK_API VOID HydraHookEngineSetD3D12EventCallbacks(
 /**
  * @brief Returns the D3D12 command queue for a swap chain (for overlay rendering).
  * Exact associations are recorded at creation and refreshed after successful ResizeBuffers1.
- * When ResizeBuffers1 specifies different queues for different buffers, the exact association is cleared.
- * Supports mid-process injection: the queue is captured at runtime via ExecuteCommandLists.
- * The mid-process fallback is device-scoped and does not establish swap-chain ownership.
+ * On supported x64 DXGI builds, a late lookup can resolve the current back buffer's queue.
+ * ResizeBuffers1 can assign different queues to different buffers. Resolve the queue in the
+ * pre-present callback before submitting work for that buffer.
+ * When no exact association is available, the ExecuteCommandLists fallback is device-scoped
+ * and does not establish swap-chain ownership.
  * @param[in] pSwapChain The swap chain (e.g. from Present callback).
  * @return The command queue with AddRef, or NULL if not yet captured. Caller must Release.
  */
 HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetD3D12CommandQueue(
     _In_ IDXGISwapChain* pSwapChain
+);
+
+/**
+ * @brief Returns the verified direct queue for the current D3D12 back buffer.
+ *
+ * Uses the exact creation or uniform resize association, or the current-buffer
+ * lookup on supported DXGI builds. Call in pre-present before submitting work.
+ * @param[in] pSwapChain The swap chain being presented.
+ * @return The queue with AddRef, or NULL when no exact association is available.
+ *         Caller must Release.
+ */
+HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetVerifiedD3D12CommandQueue(
+    _In_ IDXGISwapChain* pSwapChain
+);
+
+/**
+ * @brief Defers the active D3D12 ResizeBuffers or ResizeBuffers1 call.
+ *
+ * A deferred call returns DXGI_ERROR_WAS_STILL_DRAWING to the host and does not
+ * invoke the post-resize callback. The host can retry once outstanding GPU work drains.
+ * @param[in] Extension Extension from the active D3D12 pre-resize callback.
+ * @return TRUE if deferred, or FALSE outside that callback or on another thread.
+ */
+HYDRAHOOK_API BOOL HydraHookEngineDeferD3D12Resize(
+    _In_ PHYDRAHOOK_EVT_PRE_EXTENSION Extension
 );
 
 #ifdef __cplusplus

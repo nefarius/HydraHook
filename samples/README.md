@@ -14,3 +14,7 @@ This folder contains sample libraries that demonstrate how to render custom cont
 | [HydraHook-Locksmith](HydraHook-Locksmith/) | x64 D3D12 overlay for calibrated Gothic 1 Remake locks. It uses a supplied action table or learns effects from observed taps when `Locksmith-profile.txt` is absent |
 
 The [shared D3D12 frame capture utility](../docs/locksmith/frame-capture.md) is exercised by a synthetic WARP host.
+
+The D3D12 samples check the current back buffer’s queue before submitting work. If a swap chain uses multiple queues, a sample submits only on frames that match its initialized queue.
+
+The shared ImGui and FPS host uses the public verified D3D12 queue accessor and skips frames when verification is unavailable. Locksmith uses the public APIs for verified lookup, resize deferral, and startup hook configuration.

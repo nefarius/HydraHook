@@ -86,7 +86,6 @@ typedef struct _HYDRAHOOK_ENGINE
     HMODULE DllModule = nullptr;
     HYDRAHOOK_D3D_VERSION GameVersion = HydraHookDirect3DVersionUnknown; /**< Detected render API version. */
     HYDRAHOOK_ENGINE_CONFIG EngineConfig{}; /**< Configuration at creation. */
-    bool MonitorThreadQuit = true; /**< Whether PostQuitMessage initiates process-wide shutdown. */
     HYDRAHOOK_D3D9_EVENT_CALLBACKS EventsD3D9{};   /**< D3D9 callbacks. */
     HYDRAHOOK_D3D10_EVENT_CALLBACKS EventsD3D10{}; /**< D3D10 callbacks. */
     HYDRAHOOK_D3D11_EVENT_CALLBACKS EventsD3D11{}; /**< D3D11 callbacks. */
