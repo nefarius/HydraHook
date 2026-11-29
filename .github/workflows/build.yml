@@ -305,11 +305,11 @@ jobs:
           msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:samples\HydraHook-ImGui;samples\HydraHook-FPS;samples\HydraHook-DirectXTK"
           if ($LASTEXITCODE -ne 0) { throw "Samples build failed ($LASTEXITCODE)" }
 
-      - name: Build and stage Locksmith overlay test
+      - name: Build Locksmith overlay test
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
-          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:samples\HydraHook-Locksmith;tests\HydraHook-LaunchCaptureProbe"
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:samples\HydraHook-Locksmith"
           if ($LASTEXITCODE -ne 0) { throw "Locksmith overlay build failed ($LASTEXITCODE)" }
 
       - name: Upload Locksmith overlay test
@@ -317,9 +317,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hydrahook-locksmith-overlay
-          path: |
-            bin/x64/HydraHook-Locksmith.dll
-            bin/x64/HydraHook-LaunchCaptureProbe.exe
+          path: bin/x64/HydraHook-Locksmith.dll
           if-no-files-found: error
 
       - name: Stage sample release files

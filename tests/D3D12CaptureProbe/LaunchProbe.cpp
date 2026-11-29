@@ -5,19 +5,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
-#include <string_view>
 
 int wmain(int argc, wchar_t** argv)
 {
-	const bool assist = argc > 1 && std::wstring_view(argv[1]) == L"--locksmith";
-	if (assist)
-	{
-		--argc;
-		++argv;
-	}
 	if (argc < 2 || argc > 3)
 	{
-		std::fputs("Usage: HydraHook-LaunchCaptureProbe [--locksmith] <G1R-Win64-Shipping.exe> [game arguments]\n", stderr);
+		std::fputs("Usage: HydraHook-LaunchCaptureProbe <G1R-Win64-Shipping.exe> [game arguments]\n", stderr);
 		return 1;
 	}
 
@@ -32,11 +25,10 @@ int wmain(int argc, wchar_t** argv)
 	const DWORD length = GetModuleFileNameW(nullptr, launcher, MAX_PATH);
 	if (length == 0 || length >= MAX_PATH)
 		return 1;
-	const auto probe = std::filesystem::path(launcher).parent_path() /
-		(assist ? L"HydraHook-Locksmith.dll" : L"HydraHook-D3D12CaptureProbe.dll");
+	const auto probe = std::filesystem::path(launcher).parent_path() / L"HydraHook-D3D12CaptureProbe.dll";
 	if (!std::filesystem::is_regular_file(probe))
 	{
-		std::fputs("Requested DLL is missing beside the launcher\n", stderr);
+		std::fputs("Capture probe DLL is missing beside the launcher\n", stderr);
 		return 1;
 	}
 

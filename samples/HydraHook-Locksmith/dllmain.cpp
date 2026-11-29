@@ -3,11 +3,9 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
-#include "Game/Game.h"
 #include "../common/RgbReadback.h"
 #include "Overlay.h"
 
-#include <detours/detours.h>
 #include <wrl/client.h>
 
 #include <filesystem>
@@ -16,9 +14,6 @@
 #include <stdexcept>
 #include <utility>
 #include <thread>
-
-#pragma comment(linker, "/EXPORT:DetourFinishHelperProcess,@1,NONAME")
-#pragma comment(linker, "/INCLUDE:__imp_D3D12CreateDevice")
 
 namespace
 {
@@ -163,7 +158,7 @@ namespace
 				return;
 			ComPtr<ID3D12CommandQueue> queue;
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&queue))))
-				queue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+				queue.Attach(HydraHookEngineGetD3D12CommandQueue(chain));
 			if (queue)
 			{
 				s.chain = std::move(candidate);
@@ -259,9 +254,6 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
 	if (reason == DLL_PROCESS_ATTACH)
 	{
-		if (DetourIsHelperProcess())
-			return TRUE;
-		DetourRestoreAfterWith();
 		module = instance;
 		DisableThreadLibraryCalls(instance);
 		HYDRAHOOK_ENGINE_CONFIG config;
@@ -270,7 +262,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreateInternal(instance, &config, nullptr, false);
+		(void)HydraHookEngineCreate(instance, &config, nullptr);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{

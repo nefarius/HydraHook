@@ -53,3 +53,7 @@ The player supplied a 1920×1080 chest screenshot and left the chest minigame ru
 Both directions were measured for each plate using VM screenshots between individual probes. The successful D probe on plate 6 moved only its own pin from `1` to `0`. With the state at `-2 -3 -3 -3 -2 0`, pressing A on plate 5 left every pin in place. Its measured offsets are `-1 -1 0 0 +1 -1`. Plate 5 had room to move, but plate 2 was already at `-3`. This confirms atomic rejection at a linked plate's boundary for this chest.
 
 The [chest fixture](../../tests/Locksmith/fixtures/recorded-six-plate-chest.txt) records the measured action table. The solver found a 20-move sequence from the opening state. The VM test matched all eight intermediate checkpoints, including `0 0 0 0 0 1` before the last move. The final D tap raised all six red pins, the chest inventory opened, and the lab reported no matching lock geometry in the inventory view.
+
+## Difficulty-4 chest
+
+The [difficulty-4 fixture](../../tests/Locksmith/fixtures/recorded-difficulty-four-chest.txt) records the opening positions `0 2 3 3 -3 1` and both measured directions for each plate. The player confirmed the last probe restored the opening positions. The solver found and replayed a 19-move solution from that state. Its first move is A on plate 1.
