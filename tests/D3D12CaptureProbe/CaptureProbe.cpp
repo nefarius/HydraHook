@@ -22,14 +22,13 @@
 namespace
 {
 	using namespace std::chrono_literals;
-	using hydrahook::samples::CaptureMode;
-	using hydrahook::samples::CapturedFrame;
-	using hydrahook::samples::D3D12FrameCapture;
+	using hydrahook::samples::ReadbackFrame;
 	using Microsoft::WRL::ComPtr;
 
 	struct Probe
 	{
-		D3D12FrameCapture capture;
+		PHYDRAHOOK_D3D12_READBACK capture = nullptr;
+		bool submitted = false;
 		ComPtr<IDXGISwapChain3> chain;
 		ComPtr<ID3D12CommandQueue> queue;
 		std::jthread worker;
@@ -49,11 +48,12 @@ namespace
 
 	bool CloseCapture(Probe& state, std::chrono::milliseconds timeout)
 	{
-		if (FAILED(state.capture.Close(timeout)))
+		if (FAILED(HydraHookD3D12ReadbackDestroy(&state.capture, static_cast<DWORD>(timeout.count()))))
 			return false;
 		state.chain.Reset();
 		state.queue.Reset();
 		state.initialized = false;
+		state.submitted = false;
 		return true;
 	}
 
@@ -85,7 +85,7 @@ namespace
 	};
 
 
-	void WriteFrame(const CapturedFrame& frame)
+	void WriteFrame(const HYDRAHOOK_D3D12_READBACK_FRAME& frame)
 	{
 		wchar_t path[MAX_PATH]{};
 		const auto length = GetModuleFileNameW(module, path, MAX_PATH);
@@ -97,7 +97,7 @@ namespace
 		auto temporary = destination;
 		temporary += L".tmp";
 		std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-		output << "P6\n" << frame.width << ' ' << frame.height << "\n255\n";
+		output << "P6\n" << frame.Width << ' ' << frame.Height << "\n255\n";
 		const auto rgb = hydrahook::samples::ToRgb8(frame);
 		output.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
 		output.close();
@@ -107,8 +107,8 @@ namespace
 			HydraHookEngineLogError("Capture probe could not write its frame");
 			return;
 		}
-		HydraHookEngineLogInfo("Capture probe wrote %ux%u DXGI format %u", frame.width, frame.height,
-			static_cast<unsigned>(frame.format));
+		HydraHookEngineLogInfo("Capture probe wrote %ux%u DXGI format %u", frame.Width, frame.Height,
+			static_cast<unsigned>(frame.Format));
 	}
 
 	void Worker(std::stop_token stop, Probe* state)
@@ -117,7 +117,7 @@ namespace
 		{
 			while (!stop.stop_requested())
 			{
-				CapturedFrame frame;
+				ReadbackFrame frame;
 				HRESULT status = S_FALSE;
 				{
 					HoldGate lock;
@@ -131,17 +131,15 @@ namespace
 							if (SUCCEEDED(state->chain->GetDesc1(&desc)))
 								HydraHookEngineLogInfo("Capture probe swap chain %ux%u DXGI format %u", desc.Width,
 									desc.Height, static_cast<unsigned>(desc.Format));
-							status = state->capture.Initialize(*state->chain.Get(), *state->queue.Get());
+							status = HydraHookD3D12ReadbackCreate(state->chain.Get(), state->queue.Get(), &state->capture);
 							if (SUCCEEDED(status))
 							{
-								state->capture.SetMode(CaptureMode::OnDemand);
-								state->capture.RequestCapture();
 								state->initialized = true;
 								status = S_FALSE;
 							}
 						}
 						else if (state->initialized)
-							status = state->capture.TryReadLatest(frame);
+							status = HydraHookD3D12ReadbackTryReadLatest(state->capture, &frame);
 
 						if (status != S_FALSE)
 						{
@@ -199,14 +197,15 @@ namespace
 			HydraHookEngineLogInfo("Capture probe acquired a presentation queue");
 			return;
 		}
-		if (probe->initialized && static_cast<IDXGISwapChain*>(probe->chain.Get()) == chain)
+		if (probe->initialized && !probe->submitted && static_cast<IDXGISwapChain*>(probe->chain.Get()) == chain)
 		{
 			ComPtr<ID3D12CommandQueue> currentQueue;
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&currentQueue))))
 				currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 			if (currentQueue.Get() != probe->queue.Get())
 				return;
-			const HRESULT status = probe->capture.TryCapture();
+			const HRESULT status = HydraHookD3D12ReadbackTrySubmit(probe->capture, currentQueue.Get());
+			probe->submitted = status == S_OK;
 			if (FAILED(status))
 			{
 				probe->finished = true;
@@ -285,7 +284,7 @@ namespace
 		{
 			state->worker.request_stop();
 			state->worker.join();
-			if (FAILED(state->capture.Close(1500ms)))
+			if (FAILED(HydraHookD3D12ReadbackDestroy(&state->capture, 1500)))
 			{
 				HydraHookEngineLogError("Capture probe could not confirm GPU completion");
 				(void)state.release();

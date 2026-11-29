@@ -1,6 +1,9 @@
 #pragma once
 
-#include "D3D12FrameCapture.h"
+#include <HydraHook/Engine/HydraHookD3D12Readback.h>
+
+#include <cstdint>
+#include <vector>
 
 #include <algorithm>
 #include <cmath>
@@ -8,6 +11,14 @@
 
 namespace hydrahook::samples
 {
+	struct ReadbackFrame : HYDRAHOOK_D3D12_READBACK_FRAME
+	{
+		ReadbackFrame() : HYDRAHOOK_D3D12_READBACK_FRAME{} {}
+		~ReadbackFrame() { HydraHookD3D12ReadbackReleaseFrame(this); }
+		ReadbackFrame(const ReadbackFrame&) = delete;
+		ReadbackFrame& operator=(const ReadbackFrame&) = delete;
+	};
+
 	namespace detail
 	{
 		inline unsigned char LinearHalfToSrgb(std::uint16_t raw)
@@ -23,17 +34,17 @@ namespace hydrahook::samples
 		}
 	}
 
-	inline std::vector<std::uint8_t> ToRgb8(const CapturedFrame& frame)
+	inline std::vector<std::uint8_t> ToRgb8(const HYDRAHOOK_D3D12_READBACK_FRAME& frame)
 	{
-		const bool bgra = frame.format == DXGI_FORMAT_B8G8R8A8_UNORM;
-		std::vector<unsigned char> rgb(static_cast<std::size_t>(frame.width) * 3 * frame.height);
-		for (UINT y = 0; y < frame.height; ++y)
+		const bool bgra = frame.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+		std::vector<unsigned char> rgb(static_cast<std::size_t>(frame.Width) * 3 * frame.Height);
+		for (UINT y = 0; y < frame.Height; ++y)
 		{
-			auto* row = rgb.data() + static_cast<std::size_t>(y) * frame.width * 3;
-			const auto* source = frame.pixels.data() + static_cast<std::size_t>(y) * frame.rowPitch;
-			for (UINT x = 0; x < frame.width; ++x)
+			auto* row = rgb.data() + static_cast<std::size_t>(y) * frame.Width * 3;
+			const auto* source = frame.Pixels + static_cast<std::size_t>(y) * frame.RowPitch;
+			for (UINT x = 0; x < frame.Width; ++x)
 			{
-				if (frame.format == DXGI_FORMAT_R10G10B10A2_UNORM)
+				if (frame.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
 				{
 					std::uint32_t packed;
 					std::memcpy(&packed, source + x * 4, sizeof(packed));
@@ -43,7 +54,7 @@ namespace hydrahook::samples
 						row[x * 3 + channel] = static_cast<unsigned char>((component * 255 + 511) / 1023);
 					}
 				}
-				else if (frame.format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+				else if (frame.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
 				{
 					std::uint16_t rgba[4];
 					std::memcpy(rgba, source + x * 8, sizeof(rgba));
@@ -52,9 +63,9 @@ namespace hydrahook::samples
 				}
 				else
 				{
-					row[x * 3] = std::to_integer<unsigned char>(source[x * 4 + (bgra ? 2 : 0)]);
-					row[x * 3 + 1] = std::to_integer<unsigned char>(source[x * 4 + 1]);
-					row[x * 3 + 2] = std::to_integer<unsigned char>(source[x * 4 + (bgra ? 0 : 2)]);
+					row[x * 3] = source[x * 4 + (bgra ? 2 : 0)];
+					row[x * 3 + 1] = source[x * 4 + 1];
+					row[x * 3 + 2] = source[x * 4 + (bgra ? 0 : 2)];
 				}
 			}
 		}
