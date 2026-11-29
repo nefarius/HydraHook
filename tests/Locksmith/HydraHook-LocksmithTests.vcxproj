@@ -53,6 +53,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="LocksmithTests.cpp" />
+    <ClCompile Include="..\..\samples\HydraHook-Locksmith\Guidance.cpp" />
     <ClCompile Include="..\..\samples\HydraHook-Locksmith\solver\PuzzleSolver.cpp" />
     <ClInclude Include="..\..\samples\HydraHook-Locksmith\solver\PuzzleSolver.h" />
     <ClCompile Include="..\..\samples\HydraHook-Locksmith\vision\LockInterface.cpp" />

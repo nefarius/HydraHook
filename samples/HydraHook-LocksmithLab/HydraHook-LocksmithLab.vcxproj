@@ -59,6 +59,7 @@
       <ClInclude Include="ImageFile.h" />
       <ClCompile Include="..\HydraHook-Locksmith\vision\LockInterface.cpp" />
       <ClInclude Include="..\HydraHook-Locksmith\vision\LockInterface.h" />
+    <ClCompile Include="..\HydraHook-Locksmith\solver\PuzzleFile.cpp" />
     <ClCompile Include="..\HydraHook-Locksmith\solver\PuzzleSolver.cpp" />
     <ClInclude Include="..\HydraHook-Locksmith\solver\PuzzleSolver.h" />
   </ItemGroup>

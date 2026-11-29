@@ -27,6 +27,14 @@
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
     </Project>
+    <Project Path="samples/HydraHook-Locksmith/HydraHook-Locksmith.vcxproj" Id="fb526c02-ae84-4d93-acc1-49c437a9e4ef">
+      <Platform Solution="*|Win32" Project="x64" />
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="*|Win32" Project="false" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
     <Project Path="samples/HydraHook-LocksmithLab/HydraHook-LocksmithLab.vcxproj" Id="8444f630-4d40-4e31-97ef-c88a43db8040">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />

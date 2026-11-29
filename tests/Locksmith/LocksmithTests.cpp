@@ -1,3 +1,4 @@
+#include "../../samples/HydraHook-Locksmith/Guidance.h"
 #include "../../samples/HydraHook-Locksmith/solver/PuzzleSolver.h"
 #include "../../samples/HydraHook-Locksmith/vision/LockInterface.h"
 
@@ -142,6 +143,39 @@ namespace
 		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
 	}
 
+	void TestGuidance()
+	{
+		Puzzle profile;
+		profile.initial = {-1, -1, 0, 0, 0, 0};
+		profile.topology.ranges.assign(6, {-3, 3});
+		profile.topology.goal.assign(6, 0);
+		for (std::size_t plate = 0; plate < 6; ++plate)
+		{
+			for (Position step : {Position{1}, Position{-1}})
+			{
+				Action action{State(6, 0)};
+				action.offsets[plate] = step;
+				profile.topology.actions.push_back(action);
+				profile.actionNames.push_back("p" + std::to_string(plate + 1) + (step > 0 ? "-plus" : "-minus"));
+			}
+		}
+
+		Guidance guidance(profile);
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, profile.initial, 5};
+		Check(!guidance.Observe(reading), "one frame cannot arm guidance");
+		Check(guidance.Observe(reading) == Hint{0, 5, 'A', 2}, "opening state gets a verified hint");
+		reading.selected = 0;
+		Check(guidance.Observe(reading) == Hint{0, 0, 'A', 2}, "selection changes update the hint");
+		reading.positions[1] = 0;
+		Check(!guidance.Observe(reading), "a changed state first hides guidance");
+		Check(guidance.Observe(reading) == Hint{0, 0, 'A', 1}, "a deviation replans from the stable new state");
+
+		const vision::Reading missing{vision::Status::NoMatch, {}, 0, {}, {}};
+		for (int i = 0; i < 4; ++i)
+			Check(!guidance.Observe(missing), "a missing lock immediately hides guidance");
+		Check(!guidance.Observe(reading) && !guidance.Observe(reading), "after loss the profile requires the opening state");
+	}
+
 }
 
 int main()
@@ -150,5 +184,6 @@ int main()
 	TestShortestSolutionAndReplay();
 	TestLimitsAndValidation();
 	TestImageRecognition();
+	TestGuidance();
 	std::cout << "Locksmith solver and vision tests passed\n";
 }
