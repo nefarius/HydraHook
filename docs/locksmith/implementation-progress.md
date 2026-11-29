@@ -13,6 +13,8 @@
 
 The sample-level utility uses a three-slot readback ring and an explicitly supplied presentation queue. The synthetic WARP host checks capture ordering, channel and row order, skip behavior while the GPU is blocked, resize, and device removal. It exercises capture without an overlay or a game dependency. See the [frame capture implementation and lifecycle](frame-capture.md).
 
+The synthetic host passed on Windows x64 and Win32, including blocked-queue submission, pre-overlay pixels, repeated resize, and forced device removal. Both local Locksmith recording regressions also passed. [Windows CI run](https://github.com/nefarius/HydraHook/actions/runs/46208484980)
+
 ## Gameplay and remaining work
 
 One 1080p difficulty-3 door recording provided six-plate geometry and both directions for each of the six measured movements. The lab reads the positions and the current highlight from the pixels. It uses local brightness contrast around the holes and the blue-violet color of the highlighted plate. The detector uses the fixed visual layout in this clip and reads no localized text. It distinguishes an absent region, partially recognized geometry during animation, and a recognized geometry with unknown selection during a pick break. See the [mechanics investigation](puzzle-mechanics.md) and [fixture workflow](fixture-collection.md).
