@@ -7,12 +7,16 @@
 #include "../../samples/common/D3D12FrameCapture.h"
 
 #include <wrl/client.h>
+#include <detours.h>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <thread>
+#include <string>
+
+#pragma comment(linker, "/EXPORT:DetourFinishHelperProcess,@1,NONAME")
 
 namespace
 {
@@ -28,10 +32,17 @@ namespace
 		ComPtr<IDXGISwapChain3> chain;
 		ComPtr<ID3D12CommandQueue> queue;
 		std::jthread worker;
+		HANDLE trigger = nullptr;
 		bool initialized = false;
 		bool resizing = false;
 		bool finished = false;
 		bool missingQueueLogged = false;
+
+		~Probe()
+		{
+			if (trigger)
+				CloseHandle(trigger);
+		}
 	};
 
 	HMODULE module = nullptr;
@@ -110,7 +121,7 @@ namespace
 					HoldGate lock;
 					if (!state->resizing && state->chain && !state->finished)
 					{
-						if (!state->initialized)
+						if (!state->initialized && WaitForSingleObject(state->trigger, 0) == WAIT_OBJECT_0)
 						{
 							status = state->capture.Initialize(*state->chain.Get(), *state->queue.Get());
 							if (SUCCEEDED(status))
@@ -121,7 +132,7 @@ namespace
 								status = S_FALSE;
 							}
 						}
-						else
+						else if (state->initialized)
 							status = state->capture.TryReadLatest(frame);
 
 						if (status != S_FALSE)
@@ -166,6 +177,8 @@ namespace
 			return;
 		if (!probe->chain)
 		{
+			if (WaitForSingleObject(probe->trigger, 0) != WAIT_OBJECT_0)
+				return;
 			ComPtr<IDXGISwapChain3> candidate;
 			HWND window = nullptr;
 			if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&candidate))) ||
@@ -238,8 +251,16 @@ namespace
 		try
 		{
 			auto state = std::make_unique<Probe>();
+			const auto event = std::wstring(L"Local\\HydraHook.Capture.") + std::to_wstring(GetCurrentProcessId());
+			state->trigger = CreateEventW(nullptr, TRUE, FALSE, event.c_str());
+			if (!state->trigger)
+			{
+				HydraHookEngineLogError("Capture probe could not create the one-shot event");
+				return;
+			}
 			state->worker = std::jthread(Worker, state.get());
 			probe = state.release();
+			HydraHookEngineLogInfo("Capture probe is ready for its one-shot trigger");
 
 			HYDRAHOOK_D3D12_EVENT_CALLBACKS callbacks;
 			HYDRAHOOK_D3D12_EVENT_CALLBACKS_INIT(&callbacks);
@@ -286,6 +307,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
 	if (reason == DLL_PROCESS_ATTACH)
 	{
+		if (DetourIsHelperProcess())
+			return TRUE;
+		DetourRestoreAfterWith();
 		module = instance;
 		DisableThreadLibraryCalls(instance);
 		HYDRAHOOK_ENGINE_CONFIG config;

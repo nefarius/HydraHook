@@ -52,6 +52,14 @@
       <Build Solution="Debug|*" Project="false" />
       <Build Solution="Release|*" Project="false" />
     </Project>
+    <Project Path="tests/D3D12CaptureProbe/HydraHook-LaunchCaptureProbe.vcxproj" Id="cfa7b506-0b52-4d53-b392-9d98883d06d0">
+      <Platform Solution="*|Win32" Project="x64" />
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="*|Win32" Project="false" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
     <Project Path="tests/D3D12Capture/HydraHookD3D12CaptureTests.vcxproj" Id="d938e7d6-20cc-4b31-bb09-bee1199c02b2">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />

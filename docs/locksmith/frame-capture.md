@@ -26,4 +26,12 @@ For live integration, confirm the presentation queue association in Gothic befor
 
 ## In-process diagnostic probe
 
-The x64 `HydraHook-D3D12CaptureProbe.dll` test artifact attaches through HydraHook's D3D12 callbacks and writes a single `HydraHook-capture-<pid>.ppm` beside the DLL. The probe selects the foreground swap chain belonging to the process and requires a queue returned by the swap chain or recorded at its creation. A late attachment may have to wait for recreation. The probe's worker initializes and drains the capture and writes the CPU-owned frame. The pre-present callback submits only the copy. Inspect the PPM with `HydraHook-LocksmithLab --image`.
+The x64 `HydraHook-D3D12CaptureProbe.dll` test artifact attaches through HydraHook's D3D12 callbacks and writes a single `HydraHook-capture-<pid>.ppm` beside the DLL. It selects the foreground swap chain belonging to the process and requires a queue returned by the swap chain or recorded at its creation. `HydraHook-LaunchCaptureProbe.exe` loads the probe at Gothic startup so it can observe that creation call. A late attachment may have to wait for recreation. The worker initializes and drains the capture and writes the CPU-owned frame. The pre-present callback submits only the copy.
+
+Enter the lock screen and signal the probe's event once from the same Windows session. Then inspect the PPM with Locksmith Lab.
+
+```powershell
+$event = [System.Threading.EventWaitHandle]::OpenExisting("Local\HydraHook.Capture.$gamePid")
+try { [void]$event.Set() } finally { $event.Dispose() }
+.\HydraHook-LocksmithLab.exe --image ".\HydraHook-capture-$gamePid.ppm"
+```

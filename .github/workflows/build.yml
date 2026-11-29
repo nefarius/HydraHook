@@ -109,7 +109,7 @@ jobs:
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
-          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:tests\HydraHook-D3D12CaptureProbe"
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:tests\HydraHook-D3D12CaptureProbe;tests\HydraHook-LaunchCaptureProbe"
           if ($LASTEXITCODE -ne 0) { throw "Capture probe build failed ($LASTEXITCODE)" }
 
       - name: Upload D3D12 capture probe
@@ -119,6 +119,7 @@ jobs:
           name: hydrahook-d3d12-capture-probe
           path: |
             bin/x64/HydraHook-D3D12CaptureProbe.dll
+            bin/x64/HydraHook-LaunchCaptureProbe.exe
             bin/x64/HydraHook-LocksmithLab.exe
           if-no-files-found: error
 
