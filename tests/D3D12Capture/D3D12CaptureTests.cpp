@@ -323,6 +323,12 @@ namespace
 					std::this_thread::yield();
 			}
 		});
+		{
+			const auto deadline = Clock::now() + 10s;
+			while (reads.load(std::memory_order_relaxed) == 0 && Clock::now() < deadline)
+				std::this_thread::sleep_for(1ms);
+		}
+		Check(reads.load() > 0, "reader consumed the seeded frame before concurrent submits");
 		for (int i = 0; i < 40; ++i)
 		{
 			const auto draw = host.Draw(false);
