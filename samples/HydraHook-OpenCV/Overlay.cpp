@@ -37,7 +37,8 @@ void Overlay_PollMouse(HWND window)
 	const bool focused = window != nullptr && GetForegroundWindow() == window;
 	if (!focused)
 		io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-	io.AddMouseButtonEvent(0, focused && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+	const int primaryButton = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
+	io.AddMouseButtonEvent(0, focused && (GetAsyncKeyState(primaryButton) & 0x8000) != 0);
 }
 
 void Overlay_ToggleState(KeyToggle& keyToggle, int key, bool& toggle)

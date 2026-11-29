@@ -2,9 +2,9 @@
 
 #include "HydraHook/Engine/HydraHookCore.h"
 #include "HydraHook/Engine/HydraHookDirect3D11.h"
-#include "../../src/HydraHook/Engine.h"
 
 extern "C" HYDRAHOOK_D3D_VERSION HydraHookEngineGameVersionForTest(PHYDRAHOOK_ENGINE engine);
+extern "C" void HydraHookEngineSetLifecycleLockForTest(PHYDRAHOOK_ENGINE engine, BOOL acquire);
 
 struct HydraHookTestState
 {
@@ -29,10 +29,7 @@ extern "C" __declspec(dllexport) void HydraHookTest_SetDetachResult(volatile LON
 
 extern "C" __declspec(dllexport) void HydraHookTest_SetLifecycleLock(BOOL acquire)
 {
-    if (acquire)
-        AcquireSRWLockExclusive(&g_engine->LifecycleLock);
-    else
-        ReleaseSRWLockExclusive(&g_engine->LifecycleLock);
+    HydraHookEngineSetLifecycleLockForTest(g_engine, acquire);
 }
 
 extern "C" __declspec(dllexport) HydraHookTestState* HydraHookTest_GetState(void)

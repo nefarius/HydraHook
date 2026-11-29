@@ -582,6 +582,16 @@ extern "C" HYDRAHOOK_D3D_VERSION HydraHookEngineGameVersionForTest(PHYDRAHOOK_EN
 	return engine != nullptr ? engine->GameVersion : HydraHookDirect3DVersionUnknown;
 }
 
+extern "C" void HydraHookEngineSetLifecycleLockForTest(PHYDRAHOOK_ENGINE engine, BOOL acquire)
+{
+	if (!engine)
+		return;
+	if (acquire)
+		AcquireSRWLockExclusive(&engine->LifecycleLock);
+	else
+		ReleaseSRWLockExclusive(&engine->LifecycleLock);
+}
+
 HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineUnhook(PHYDRAHOOK_ENGINE Engine)
 {
 	if (!Engine)
