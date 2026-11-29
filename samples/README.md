@@ -1,5 +1,7 @@
 # Samples
 
+The D3D12 OpenCV and Locksmith overlays log draw outcomes every 256 presentations. Each uses four fenced frame slots so a busy slot does not block or require reusing GPU-owned resources.
+
 This folder contains sample libraries that demonstrate how to render custom content using HydraHook, along with their development tools.
 
 ## Available samples

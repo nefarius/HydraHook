@@ -38,6 +38,7 @@ namespace
 	struct Session
 	{
 		PHYDRAHOOK_D3D12_READBACK capture = nullptr;
+		std::mutex capturePoll;
 		Clock::time_point nextCapture{};
 		locksmith::Overlay overlay;
 		ComPtr<IDXGISwapChain3> chain;
@@ -110,7 +111,9 @@ namespace
 		s.initialized = false;
 		s.readbackLogged = false;
 		const bool clearedOverlay = s.overlay.Close(timeout);
-		const bool clearedCapture = SUCCEEDED(HydraHookD3D12ReadbackDestroy(&s.capture, static_cast<DWORD>(timeout.count())));
+		std::unique_lock poll(s.capturePoll, std::try_to_lock);
+		const bool clearedCapture = poll.owns_lock() &&
+			SUCCEEDED(HydraHookD3D12ReadbackDestroy(&s.capture, static_cast<DWORD>(timeout.count())));
 		if (!clearedOverlay || !clearedCapture)
 			return false;
 		s.chain.Reset();
@@ -249,7 +252,7 @@ namespace
 				std::uint64_t generation = 0;
 				HRESULT status = S_FALSE;
 				{
-					std::lock_guard lock(gate);
+					std::unique_lock lock(gate);
 					const auto now = Clock::now();
 					if (s->autoRequest && now - *s->autoRequest > 1s)
 						StopAuto(*s);
@@ -297,8 +300,17 @@ namespace
 							s->initialized = true;
 							HydraHookEngineLogInfo("Locksmith D3D12 capture and overlay initialized");
 						}
-						status = HydraHookD3D12ReadbackTryReadLatest(s->capture, &frame);
 						generation = s->generation;
+						{
+							// Keep the handle alive while copying CPU pixels without
+							// holding the overlay's session gate.
+							std::lock_guard poll(s->capturePoll);
+							lock.unlock();
+							status = HydraHookD3D12ReadbackTryReadLatest(s->capture, &frame);
+						}
+						lock.lock();
+						if (generation != s->generation || !s->initialized)
+							continue;
 						if (status == S_OK)
 						{
 							// MSVC steady_clock uses the same QPC epoch. Convert the
@@ -465,10 +477,10 @@ namespace
 				s.chain = std::move(candidate);
 				s.queue = std::move(queue);
 			}
-			return;
+			return overlayStats.Record(s.queue ? OverlayDrawResult::Inactive : OverlayDrawResult::QueueUnavailable);
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
-			return;
+			return overlayStats.Record(OverlayDrawResult::Inactive);
 		ComPtr<ID3D12CommandQueue> observed;
 		if (FAILED(chain->GetDevice(IID_PPV_ARGS(&observed))))
 			observed.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
@@ -491,7 +503,7 @@ namespace
 					s.drainingQueue = true;
 					++s.generation;
 					HydraHookEngineLogInfo("Locksmith stopped compatibility capture after the observed queue changed");
-					return;
+					return overlayStats.Record(OverlayDrawResult::QueueUnavailable);
 				}
 			}
 		}
@@ -510,7 +522,7 @@ namespace
 				StopAuto(s);
 				s.failed = true;
 				s.view.reset();
-				return;
+				return overlayStats.Record(OverlayDrawResult::GraphicsError);
 			}
 			if (hr == S_OK)
 				s.nextCapture = now + 200ms;
