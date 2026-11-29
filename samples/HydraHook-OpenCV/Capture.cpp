@@ -1000,7 +1000,11 @@ static void EvtHydraHookD3D12PrePresent(
 		if (!D3D12_WaitForGpu(ctx, 0) || !D3D12_CloseReadback(ctx, 0))
 			return;
 		if (d.rebuildAfterResize || d.chain != pSwapChain)
+		{
+			if (d.imguiInitialized && !Overlay_UnhookWindowProc())
+				return;
 			D3D12_CleanupInitResources(ctx);
+		}
 		d.resizeDeferred = false;
 	}
 	if (d.initialized && currentQueue.Get() != d.pCommandQueue)
