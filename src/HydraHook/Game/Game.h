@@ -36,9 +36,14 @@ SOFTWARE.
 #pragma once
 
 #include <Windows.h>
+#include "HydraHook/Engine/HydraHookCore.h"
 
 struct IDXGISwapChain;
 struct ID3D12CommandQueue;
+
+// Static hosts that observe startup splash threads may use process exit and explicit unload alone.
+HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE host, PHYDRAHOOK_ENGINE_CONFIG config,
+                                            PHYDRAHOOK_ENGINE* engine, bool monitorThreadQuit);
 
 /**
  * @brief Returns the D3D12 command queue associated with a swap chain.

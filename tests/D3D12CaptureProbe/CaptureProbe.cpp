@@ -3,7 +3,6 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
-#include "Engine.h"
 #include "Game/Game.h"
 #include "../../samples/common/D3D12FrameCapture.h"
 

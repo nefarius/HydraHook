@@ -130,10 +130,6 @@ typedef struct _HYDRAHOOK_ENGINE
 
 } HYDRAHOOK_ENGINE;
 
-// Static hosts that observe startup splash threads may use process exit and explicit unload alone.
-HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE host, PHYDRAHOOK_ENGINE_CONFIG config,
-                                            PHYDRAHOOK_ENGINE* engine, bool monitorThreadQuit);
-
 /**
  * @brief Publishes a RenderPipeline pointer. Render threads write it while other threads look
  *        engines up by it (HydraHookEngineGetHandleFrom*), so every access goes through these.
