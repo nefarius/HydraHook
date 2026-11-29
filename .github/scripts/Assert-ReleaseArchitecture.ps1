@@ -16,7 +16,7 @@ $script:ReleaseArchitectures = @{
     'x64' = 0x8664 # IMAGE_FILE_MACHINE_AMD64
 }
 
-$script:ExpectedFiles = @(
+$script:CommonReleaseFiles = @(
     'HydraHook.dll',
     'HydraHook-ImGui.dll',
     'HydraHook-FPS.dll',
@@ -96,13 +96,18 @@ function Assert-ReleaseArchitecture
     $files = @($entries | Where-Object { -not $_.PSIsContainer })
     $names = @($files | Select-Object -ExpandProperty Name)
 
-    $unexpected = @($names | Where-Object { $_ -notin $script:ExpectedFiles })
-    if ($unexpected.Count -gt 0)
-    {
-        throw "Unexpected files in ${Architecture}: $($unexpected -join ', '). Allowed: $($script:ExpectedFiles -join ', ')."
+    $expectedFiles = $script:CommonReleaseFiles
+    if ($Architecture -eq 'x64') {
+        $expectedFiles += 'HydraHook-Locksmith.dll'
     }
 
-    $missing = @($script:ExpectedFiles | Where-Object { $_ -notin $names })
+    $unexpected = @($names | Where-Object { $_ -notin $expectedFiles })
+    if ($unexpected.Count -gt 0)
+    {
+        throw "Unexpected files in ${Architecture}: $($unexpected -join ', '). Allowed: $($expectedFiles -join ', ')."
+    }
+
+    $missing = @($expectedFiles | Where-Object { $_ -notin $names })
     if ($missing.Count -gt 0)
     {
         throw "Architecture $Architecture is missing: $($missing -join ', ')."

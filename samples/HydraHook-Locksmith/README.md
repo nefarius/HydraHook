@@ -8,6 +8,8 @@ The solver accepts bounded plate positions, an explicit goal, and a signed offse
 
 See the [implementation progress](../../docs/locksmith/implementation-progress.md), [gameplay investigation](../../docs/locksmith/puzzle-mechanics.md), and [fixture collection workflow](../../docs/locksmith/fixture-collection.md).
 
+The signed x64 HydraHook release archive includes `HydraHook-Locksmith.dll`. [HydraHook releases](https://github.com/nefarius/HydraHook/releases)
+
 ## Build
 
 Install the [versioned Visual Studio and Windows SDK prerequisites](../../README.md#prerequisites). From a Visual Studio Developer PowerShell at the repository root, initialize the submodules and build the x64 sample.

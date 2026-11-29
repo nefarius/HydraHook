@@ -193,6 +193,8 @@ The status block (`HydraHookIpcStatus` in [EngineIpc.h](EngineIpc.h)) is version
 
 ## Testing
 
+The tagged release workflow checks the staged and extracted archives against architecture-specific manifests. The x64 manifest requires the signed Locksmith DLL.
+
 `tests/cpp/` builds three projects, wired into `HydraHook.slnx` under the `tests` folder. They build with the `Debug_LIB` and `Release_LIB` solution configurations and link the static library (the smoke host does; the smoke runner loads that host).
 
 - `HydraHookTests` covers the C API init helpers, engine handle and custom-context checks (null config, null context, logging disabled), `Hook` apply/remove/`remove_nothrow` including a rejected second apply, `HookActivityTracker`, utility functions (environment expansion does not keep a trailing NUL), exception types, crash-handler refcounting and snapshot promotion, the per-thread SEH translator, `FrameRate`, and the ImGui sample's `ResettableInitGuard` (once-only init, reset, retry-on-failure, concurrent callers) and `WindowProcHook` (validation, forwarding, destroy cleanup, external subclass chaining, re-entrancy, cross-thread hook churn). `HookActivityTracker::reset`, `ResettableOnce`, `Hook` re-apply, and the `HydraHookEngineUnhook`/`HydraHookEngineRehook` handle checks are covered too. The IPC test creates an engine, reads `Local\HydraHook.State.*` through `Running` and a manual-unhook `Stopped`, signals `Local\HydraHook.Rehook.*`, and checks that generation 2 reaches `Running` before destroy removes both objects. No test exercises a real game hook/unhook/rehook cycle; the WARP smoke test covers a synthetic D3D11 one.

@@ -312,7 +312,7 @@ jobs:
           msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:samples\HydraHook-ImGui;samples\HydraHook-FPS;samples\HydraHook-DirectXTK"
           if ($LASTEXITCODE -ne 0) { throw "Samples build failed ($LASTEXITCODE)" }
 
-      - name: Build Locksmith overlay test
+      - name: Build Locksmith overlay
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
@@ -341,6 +341,7 @@ jobs:
             'HydraHook-DirectXTK.dll',
             'Arial.spritefont'
           )
+          if ($arch -eq 'x64') { $names += 'HydraHook-Locksmith.dll' }
           foreach ($name in $names) {
             $from = Join-Path $source $name
             if (-not (Test-Path -LiteralPath $from)) { throw "Missing build output $from" }
