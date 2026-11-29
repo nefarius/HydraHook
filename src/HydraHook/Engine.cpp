@@ -418,21 +418,22 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	{
 		return explicitUnload ? HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE : RetainEngine(logger, reason);
 	};
+	// Clone before the destroy lock so a blocking logger wait cannot stall
+	// competing destroy try-locks. DllMain still try-locks inside the clone.
+	auto logger = HydraHookCloneRegisteredLogger("api", explicitUnload);
 	SrwTryExclusiveLock destroy(&g_engineDestroyLock);
 	if (!destroy)
-		return incomplete(nullptr, "Engine kept alive; another destroy is running");
+		return incomplete(logger, "Engine kept alive; another destroy is running");
 
 	PHYDRAHOOK_ENGINE engine = nullptr;
 	{
 		SrwTryExclusiveLock lock(&g_EngineHostInstancesLock);
 		if (!lock)
-			return incomplete(nullptr, "Engine kept alive; host map lock is busy");
+			return incomplete(logger, "Engine kept alive; host map lock is busy");
 		engine = FindHostEngineUnlocked(HostInstance);
 		if (!engine)
 			return HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE;
 	}
-
-	auto logger = HydraHookCloneRegisteredLogger("api", explicitUnload);
 
 	{
 		// Unhook holds this lock for its worker wait. Blocking here would wait
