@@ -26,7 +26,7 @@ API-Hooking and rendering framework for DirectX-based games.
 
 - **Unhook and rehook without unloading** — `HydraHookEngineUnhook` removes all hooks and keeps the DLL loaded; `HydraHookEngineRehook` reinstalls them and fires `EvtHydraHookGameHooked` again. Registered callback tables survive the cycle. Do not call either from `DllMain`, a hook callback, or the worker thread.
 
-- **Performance-focused** — Lock-free hot path for hook callbacks (atomic counters only; no mutex, no kernel transition). Shutdown uses loader-lock-safe `remove_nothrow` to avoid deadlocks during process exit.
+- **Performance-focused** — Lock-free hot path for hook callbacks (atomic counters only; no mutex, no kernel transition). Shutdown uses loader-lock-safe `remove_nothrow` to avoid deadlocks during process exit. See [Present-path performance](docs/performance.md) for benchmark results and guidance on reducing work in render callbacks.
 
 - **No external dependencies at runtime** — Everything needed is statically linked in. Just drop the DLL into the target process; no redistributables or runtime packages required.
 - **Core Audio** — Optional `IAudioRenderClient` buffer hooks alongside the Direct3D pipeline.
@@ -53,9 +53,7 @@ API-Hooking and rendering framework for DirectX-based games.
 - Visual Studio 2026 (18.x) with the **v145** toolset and C++23 (`/std:c++23`, MSVC 14.52 / VS 18.12 or newer; earlier 14.51 maps it to `/std:c++23preview`) ([Community Edition](https://visualstudio.microsoft.com/downloads/) is free)
 - [Windows SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads)
 
-#For guidance on measuring hooks and reducing work in render callbacks, see [Present-path performance](docs/performance.md).
-
-## Build steps
+### Build steps
 
 1. Clone the repository and initialize submodules: `git submodule update --init --recursive`
 2. From the repository root, run `prepare-deps.bat` (both x86 and x64), `prepare-deps.bat x64`, or `prepare-deps.bat Win32`. With no arguments the script locates Visual Studio via `vswhere` and sets up the compiler itself.
