@@ -19,7 +19,7 @@ The community references provide leads for experiments across locks, training ti
 
 ## Observations from the six-plate door recording
 
-The 1920×1080, 60 fps, BT.709 recording shows the German keyboard UI and three lit difficulty icons out of four at 9 seconds. The game build, door location, training level, and UI scale are unknown. Plates are numbered from top to bottom throughout this project.
+The fixture is the door in the small cave behind Cavalorn’s hut, as identified by the player. The settings and character screenshots show game build **CL 176207**, character level **7** (*Novize*), and lockpicking rank **II** (*Schlösserknacken*). The 1920×1080, 60 fps, BT.709 recording shows the German keyboard UI and three lit difficulty icons out of four at 9 seconds. The UI scale is unknown. Plates are numbered from top to bottom throughout this project.
 
 - The same six pins stay in fixed screen locations as their plates slide diagonally. Each moving plate has a row of seven holes. The position is the index of the occupied hole within that row relative to the center. A positive change means the pin occupies a hole farther along the row toward screen-right while the plate itself moves toward screen-left.
 - At 9 seconds the bottom plate is highlighted in a cool blue-violet color. At 12.75 seconds the third plate is highlighted and the positions are unchanged. The opening positions are `1 1 3 1 0 -2`.
