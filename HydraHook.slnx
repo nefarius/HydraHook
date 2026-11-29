@@ -27,6 +27,20 @@
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
     </Project>
+    <Project Path="samples/HydraHook-Locksmith/HydraHook-Locksmith.vcxproj" Id="fb526c02-ae84-4d93-acc1-49c437a9e4ef">
+      <Platform Solution="*|Win32" Project="x64" />
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="*|Win32" Project="false" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
+    <Project Path="samples/HydraHook-LocksmithLab/HydraHook-LocksmithLab.vcxproj" Id="8444f630-4d40-4e31-97ef-c88a43db8040">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path="Directory.Build.props" />
@@ -38,6 +52,28 @@
     <File Path="vcpkg.json" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/D3D12CaptureProbe/HydraHook-D3D12CaptureProbe.vcxproj" Id="07ece590-0db9-4acc-8722-5a9ee4d5c87f">
+      <Platform Solution="*|Win32" Project="x64" />
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="*|Win32" Project="false" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
+    <Project Path="tests/D3D12CaptureProbe/HydraHook-LaunchCaptureProbe.vcxproj" Id="cfa7b506-0b52-4d53-b392-9d98883d06d0">
+      <Platform Solution="*|Win32" Project="x64" />
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="*|Win32" Project="false" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
+    <Project Path="tests/D3D12Capture/HydraHookD3D12CaptureTests.vcxproj" Id="d938e7d6-20cc-4b31-bb09-bee1199c02b2">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
     <Project Path="tests/cpp/HydraHookTestHost.vcxproj" Id="c2f5d4b3-7011-4b88-ae32-3d8b9c6f2002">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
@@ -51,6 +87,12 @@
       <Build Solution="Release|*" Project="false" />
     </Project>
     <Project Path="tests/cpp/HydraHookWarpSmokeTests.vcxproj" Id="d306e5c4-8122-4c99-bf43-4e9cad703003">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
+    <Project Path="tests/Locksmith/HydraHook-LocksmithTests.vcxproj" Id="bdaf2ba9-2347-4a00-bb3b-1ab9f2ab89fb">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
       <Build Solution="Debug|*" Project="false" />

@@ -1,0 +1,444 @@
+#include "Guidance.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <numeric>
+#include <stdexcept>
+#include <utility>
+
+namespace locksmith
+{
+	Guidance::Guidance(Puzzle profile) : profile_(std::move(profile))
+	{
+		if (profile_.initial.size() != 6 || profile_.topology.actions.size() != 12)
+			throw std::runtime_error("Locksmith expects a six-plate profile with 12 measured moves");
+
+		for (std::size_t plate = 0; plate < profile_.initial.size(); ++plate)
+		{
+			const auto label = "p" + std::to_string(plate + 1);
+			for (const auto suffix : {"-plus", "-minus"})
+			{
+				if (std::ranges::find(profile_.actionNames, label + suffix) == profile_.actionNames.end())
+					throw std::runtime_error("Locksmith profile has missing movement labels");
+			}
+		}
+	}
+
+	void Guidance::Reset()
+	{
+		armed_ = false;
+		missing_ = 0;
+		previous_.clear();
+		solvedFrom_.clear();
+		moves_.clear();
+	}
+
+	std::optional<State> Guidance::ExpectedMove(const State& positions) const
+	{
+		return moves_.empty() ? std::nullopt : ApplyMove(profile_.topology, positions, moves_.front());
+	}
+
+	std::optional<Hint> Guidance::Observe(const vision::Reading& reading, std::stop_token stop, bool replacingPick)
+	{
+		if (reading.status != vision::Status::Recognized)
+		{
+			previous_.clear();
+			if (reading.status == vision::Status::NoMatch && !replacingPick && ++missing_ >= 4)
+				Reset();
+			return {};
+		}
+
+		missing_ = 0;
+		if (reading.positions.size() != profile_.initial.size() || reading.positions == profile_.topology.goal)
+		{
+			Reset();
+			return {};
+		}
+		if (!reading.selected)
+		{
+			previous_.clear();
+			return {};
+		}
+		if (reading.positions != previous_)
+		{
+			previous_ = reading.positions;
+			return {};
+		}
+		if (!armed_)
+		{
+			if (reading.positions != profile_.initial)
+				return {};
+			armed_ = true;
+		}
+
+		if (reading.positions != solvedFrom_)
+		{
+			SearchLimits limits;
+			limits.stop = stop;
+			auto result = Solve(profile_.topology, reading.positions, limits);
+			moves_.clear();
+			if (result.status == SolveStatus::Solved &&
+				VerifySolution(profile_.topology, reading.positions, result.moves))
+				moves_ = std::move(result.moves);
+			solvedFrom_ = reading.positions;
+		}
+
+		if (moves_.empty())
+			return {};
+		const auto& action = profile_.actionNames[moves_.front()];
+		return Hint{static_cast<std::size_t>(action[1] - '1'), *reading.selected,
+			action.ends_with("-plus") ? 'A' : 'D', moves_.size()};
+	}
+
+	void Learner::Reset()
+	{
+		if (std::ranges::any_of(model_.actions, [](const auto& action) { return action.has_value(); }))
+			saved_ = std::move(model_);
+		auto saved = std::move(saved_);
+		*this = Learner{};
+		saved_ = std::move(saved);
+	}
+
+	bool Learner::Resume(std::size_t plateCount)
+	{
+		if (model_.plateCount != plateCount || !saved_ || saved_->plateCount != plateCount)
+			return false;
+		auto saved = std::move(*saved_);
+		*this = Learner{};
+		model_ = std::move(saved);
+		return true;
+	}
+
+	void Learner::Key(char key, Time time)
+	{
+		if (key == '\x1b')
+		{
+			Reset();
+			return;
+		}
+		if ((key == 'A' || key == 'D') && stable_ && !probe_)
+			probe_ = Probe{*stable_, stable_->selected * 2 + (key == 'D'), time};
+		else
+			probe_.reset();
+		stable_.reset();
+		previous_.reset();
+	}
+
+	void Learner::PickBroke(const PickBreak& move)
+	{
+		probe_.reset();
+		previous_.reset();
+		stable_.reset();
+		const auto id = move.plate * 2 + (move.key == 'D');
+		if (move.plate < model_.plateCount && move.positions.size() == model_.plateCount && !model_.actions[id])
+		{
+			model_.blocked[id].insert(move.positions);
+			++model_.breaks[id];
+			plannedFrom_.clear();
+		}
+	}
+
+	void Learner::ObserveEffect(const Sample& after, Time time)
+	{
+		using namespace std::chrono_literals;
+		if (!probe_ || time <= probe_->pressed)
+			return;
+		if (after.selected != probe_->before.selected || time - probe_->pressed > 2s)
+		{
+			probe_.reset();
+			return;
+		}
+		const auto id = probe_->action;
+		if (after.positions == probe_->before.positions)
+		{
+			if (time - probe_->pressed < 650ms)
+				return;
+			if (!model_.actions[id])
+			{
+				model_.blocked[id].insert(after.positions);
+				plannedFrom_.clear();
+			}
+		}
+		else
+		{
+			State offsets;
+			for (std::size_t plate = 0; plate < after.positions.size(); ++plate)
+				offsets.push_back(static_cast<Position>(after.positions[plate] - probe_->before.positions[plate]));
+			const auto singleTap = std::ranges::all_of(offsets, [](Position offset) { return offset >= -1 && offset <= 1; });
+			if (singleTap && offsets[after.selected] == (id % 2 ? -1 : 1))
+			{
+				if (!model_.actions[id])
+					model_.actions[id] = Action{std::move(offsets)};
+				else if (model_.actions[id]->offsets != offsets)
+					model_.actions[id].reset();
+				model_.blocked[id].clear();
+				model_.breaks[id] = 0;
+				plannedFrom_.clear();
+			}
+		}
+		probe_.reset();
+	}
+
+	void Learner::Plan(const State& state, std::stop_token stop)
+	{
+		plannedFrom_ = state;
+		next_.reset();
+		remaining_ = 0;
+		Topology topology{std::vector<PositionRange>(state.size(), {-3, 3}), State(state.size(), 0), {}};
+		std::vector<ActionId> known;
+		const auto actionCount = state.size() * 2;
+		for (ActionId id = 0; id < actionCount; ++id)
+		{
+			if (model_.actions[id])
+			{
+				topology.actions.push_back(*model_.actions[id]);
+				known.push_back(id);
+			}
+		}
+		const auto result = Solve(topology, state, SearchLimits{.stop = stop});
+		if (result.status == SolveStatus::Solved && !result.moves.empty() && VerifySolution(topology, state, result.moves))
+		{
+			next_ = known[result.moves.front()];
+			remaining_ = result.moves.size();
+			return;
+		}
+		if (known.size() == actionCount)
+			return;
+
+		// Take the shortest available route to a legal position for another probe.
+		struct PositionToProbe
+		{
+			State state;
+			std::optional<ActionId> first;
+		};
+		std::set<State> seen{state};
+		std::vector<PositionToProbe> frontier{{state, {}}};
+		std::optional<std::pair<unsigned, int>> retryRisk;
+		for (std::size_t i = 0; i < frontier.size() && !stop.stop_requested(); ++i)
+		{
+			const auto current = frontier[i];
+			for (ActionId action = 0; action < actionCount; ++action)
+			{
+				const int dest = current.state[action / 2] + (action % 2 ? -1 : 1);
+				if (!model_.actions[action] && dest >= -3 && dest <= 3 && !model_.blocked[action].contains(current.state))
+				{
+					const auto breaks = model_.breaks[action];
+					if (breaks == 0)
+					{
+						next_ = current.first.value_or(action);
+						return;
+					}
+					// If every remaining probe has broken a pick, prefer states with room for linked pins to move.
+					const int distance = std::accumulate(current.state.begin(), current.state.end(), 0,
+						[](int total, Position pin) { return total + std::abs(pin); });
+					const auto risk = std::pair{breaks, distance};
+					if (!retryRisk || risk < *retryRisk)
+					{
+						next_ = current.first.value_or(action);
+						retryRisk = risk;
+					}
+				}
+			}
+			for (ActionId iAction = 0; iAction < known.size() && frontier.size() < 4096; ++iAction)
+			{
+				auto adjacent = ApplyMove(topology, current.state, iAction);
+				if (adjacent && seen.insert(*adjacent).second)
+					frontier.push_back({std::move(*adjacent), current.first.value_or(known[iAction])});
+			}
+		}
+	}
+
+	std::optional<LearningView> Learner::Observe(const vision::Reading& reading, Time time, std::stop_token stop, bool replacingPick)
+	{
+		if (reading.status == vision::Status::NoMatch && !replacingPick && ++missing_ >= 4)
+			Reset();
+		const auto plateCount = reading.positions.size();
+		if (reading.status != vision::Status::Recognized || !reading.selected || *reading.selected >= plateCount ||
+			plateCount < vision::MinPlates || plateCount > vision::MaxPlates ||
+			!std::ranges::all_of(reading.positions, [](Position p) { return p >= -3 && p <= 3; }))
+		{
+			previous_.reset();
+			stable_.reset();
+			return {};
+		}
+		if (plateCount != model_.plateCount)
+			Reset();
+		model_.plateCount = plateCount;
+		missing_ = 0;
+		if (std::ranges::all_of(reading.positions, [](Position p) { return p == 0; }))
+		{
+			Reset();
+			return {};
+		}
+		const Sample sample{reading.positions, *reading.selected};
+		if (previous_ != sample)
+		{
+			previous_ = sample;
+			stable_.reset();
+			return {};
+		}
+		ObserveEffect(sample, time);
+		LearningView view{.plateCount = plateCount, .learned = static_cast<std::size_t>(std::ranges::count_if(model_.actions,
+			[](const auto& action) { return action.has_value(); })), .settling = probe_.has_value()};
+		if (!probe_)
+		{
+			stable_ = sample;
+			if (plannedFrom_ != sample.positions)
+				Plan(sample.positions, stop);
+			if (next_)
+			{
+				view.hint = Hint{*next_ / 2, sample.selected, *next_ % 2 ? 'D' : 'A', remaining_};
+				if (const auto& action = model_.actions[*next_])
+				{
+					const Topology move{std::vector<PositionRange>(plateCount, {-3, 3}), State(plateCount, 0), {*action}};
+					view.expectedMove = ApplyMove(move, sample.positions, 0);
+				}
+			}
+		}
+		return view;
+	}
+
+	void AutoRun::Start()
+	{
+		*this = AutoRun{};
+		active_ = true;
+	}
+
+	void AutoRun::Expire(Time now)
+	{
+		using namespace std::chrono_literals;
+		if (pending_ && now - pending_->sent > (replacingPick_ ? 6s : 1800ms))
+			Stop();
+	}
+
+	std::optional<PickBreak> AutoRun::ObservePick(const vision::Reading& reading, Time captured)
+	{
+		if (!active_ || !pending_ || captured <= pending_->sent || !pending_->counter || !reading.pickCounter ||
+			(pending_->key != 'A' && pending_->key != 'D') || breakConfirmed_)
+			return {};
+		if (reading.status != vision::Status::Recognized || !reading.selected)
+			replacingPick_ = true;
+		if (!vision::PickCounterChanged(*pending_->counter, *reading.pickCounter))
+		{
+			replacementCounter_.reset();
+			return {};
+		}
+		replacingPick_ = true;
+		if (!replacementCounter_ || vision::PickCounterChanged(*replacementCounter_, *reading.pickCounter))
+		{
+			replacementCounter_ = reading.pickCounter;
+			return {};
+		}
+		breakConfirmed_ = true;
+		lastBreak_ = PickBreak{pending_->before, pending_->selected, pending_->key};
+		if (++breaks_ >= 3)
+			Stop();
+		return lastBreak_;
+	}
+
+	std::optional<char> AutoRun::Step(const vision::Reading& reading, const std::optional<LearningView>& view,
+		Time captured, Time now, bool canSend)
+	{
+		using namespace std::chrono_literals;
+		Expire(now);
+		if (!active_ || now - captured > 500ms)
+			return {};
+		if (pending_ && captured <= pending_->sent)
+			return {};
+		const bool stable = reading.status == vision::Status::Recognized && reading.selected &&
+			previousSelected_ == reading.selected && previousPositions_ == reading.positions;
+		const bool missing = reading.status == vision::Status::NoMatch;
+		// Gothic can close the lock between captures as soon as the final pin centers.
+		if (pending_ && pending_->expected && captured > pending_->sent &&
+			std::ranges::all_of(*pending_->expected, [](Position position) { return position == 0; }) &&
+			((missing && lockMissing_) || (reading.status == vision::Status::Recognized &&
+				reading.positions == *pending_->expected && previousPositions_ == reading.positions)))
+		{
+			Stop();
+			return {};
+		}
+		lockMissing_ = missing;
+		previousSelected_ = reading.selected;
+		previousPositions_ = reading.positions;
+		if (!view && !pending_)
+			Stop();
+		if (!view || view->settling || !reading.selected || (pending_ && !stable))
+			return {};
+
+		if (pending_)
+		{
+			const auto& p = *pending_;
+			if (breakConfirmed_)
+			{
+				if (reading.positions.size() != p.before.size() || !reading.pickCounter ||
+					vision::PickCounterChanged(*replacementCounter_, *reading.pickCounter))
+					return {};
+			}
+			else
+			{
+				if (replacementCounter_)
+					return {};
+				const bool unchanged = reading.positions == p.before && *reading.selected == p.selected;
+				if (unchanged && (p.expected || captured - p.sent < 650ms ||
+					(view->hint && view->hint->plate == p.selected && view->hint->key == p.key)))
+					return {};
+
+				const auto wantedPlate = p.key == 'W' ? p.selected - 1 : p.key == 'S' ? p.selected + 1 : p.selected;
+				bool confirmed = *reading.selected == wantedPlate && reading.positions.size() == p.before.size();
+				if (confirmed && p.expected)
+					confirmed = reading.positions == *p.expected;
+				else if (confirmed && !unchanged)
+				{
+					for (std::size_t i = 0; i < p.before.size(); ++i)
+					{
+						const int delta = reading.positions[i] - p.before[i];
+						confirmed &= i == p.selected ? delta == (p.key == 'A' ? 1 : -1) : delta >= -1 && delta <= 1;
+					}
+				}
+				if (!confirmed)
+				{
+					if (replacingPick_)
+						return {};
+					Stop();
+					return {};
+				}
+			}
+			pending_.reset();
+			replacementCounter_.reset();
+			replacingPick_ = false;
+			breakConfirmed_ = false;
+		}
+		if (!view->hint || inputs_ >= 160)
+		{
+			Stop();
+			return {};
+		}
+		if (!canSend)
+			return {};
+		const auto& hint = *view->hint;
+		if (hint.plate >= reading.positions.size() || *reading.selected >= reading.positions.size() ||
+			(hint.key != 'A' && hint.key != 'D'))
+		{
+			Stop();
+			return {};
+		}
+		char key = hint.key;
+		auto expected = view->expectedMove;
+		if (hint.plate != *reading.selected)
+		{
+			key = hint.plate < *reading.selected ? 'W' : 'S';
+			expected = reading.positions;
+		}
+		if (lastBreak_ && lastBreak_->plate == *reading.selected && lastBreak_->key == key &&
+			lastBreak_->positions == reading.positions)
+		{
+			Stop();
+			return {};
+		}
+		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now, reading.pickCounter};
+		previousSelected_.reset();
+		lockMissing_ = false;
+		++inputs_;
+		return key;
+	}
+}

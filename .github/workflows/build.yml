@@ -102,8 +102,26 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests"
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests;tests\HydraHookD3D12CaptureTests;tests\HydraHook-LocksmithTests;samples\HydraHook-LocksmithLab"
           if ($LASTEXITCODE -ne 0) { throw "Core Release_LIB build failed ($LASTEXITCODE)" }
+
+      - name: Build D3D12 capture probe
+        if: matrix.platform == 'x64'
+        shell: pwsh
+        run: |
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:tests\HydraHook-D3D12CaptureProbe;tests\HydraHook-LaunchCaptureProbe"
+          if ($LASTEXITCODE -ne 0) { throw "Capture probe build failed ($LASTEXITCODE)" }
+
+      - name: Upload D3D12 capture probe
+        if: matrix.platform == 'x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hydrahook-d3d12-capture-probe
+          path: |
+            bin/x64/HydraHook-D3D12CaptureProbe.dll
+            bin/x64/HydraHook-LaunchCaptureProbe.exe
+            bin/x64/HydraHook-LocksmithLab.exe
+          if-no-files-found: error
 
       - name: Build standalone HydraHook.dll
         shell: pwsh
@@ -117,10 +135,55 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = "bin\${{ matrix.artifact }}"
-          foreach ($exe in @('HydraHookTests.exe', 'HydraHookWarpSmokeTests.exe')) {
+          foreach ($exe in @('HydraHookTests.exe', 'HydraHookWarpSmokeTests.exe', 'HydraHook-LocksmithTests.exe')) {
             & (Join-Path $bin $exe)
             if ($LASTEXITCODE -ne 0) { throw "$exe failed with exit code $LASTEXITCODE" }
           }
+
+      - name: Run D3D12 WARP capture test
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          & "bin/${{ matrix.artifact }}/HydraHookD3D12CaptureTests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "D3D12 capture test failed ($LASTEXITCODE)" }
+
+      - name: Run Locksmith Lab fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lab = "bin/${{ matrix.artifact }}/HydraHook-LocksmithLab.exe"
+          $fixtures = @{
+            'linked-sliders.txt' = 5
+            'recorded-six-plate-door.txt' = 21
+            'recorded-six-plate-chest.txt' = 20
+            'recorded-difficulty-four-chest.txt' = 19
+          }
+          foreach ($fixture in $fixtures.Keys) {
+            $output = & $lab --puzzle "tests/Locksmith/fixtures/$fixture"
+            $output
+            if ($LASTEXITCODE -ne 0 -or $output -notcontains "Verified solution ($($fixtures[$fixture]) moves)") {
+              throw "Locksmith Lab failed to verify the expected solution for $fixture"
+            }
+          }
+
+      - name: Verify Locksmith screenshot decoding
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          $png = Join-Path $env:RUNNER_TEMP 'locksmith-blank.png'
+          $bitmap = [System.Drawing.Bitmap]::new(1920, 1080)
+          try {
+            $bitmap.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+          } finally {
+            $bitmap.Dispose()
+          }
+          $output = & "bin/${{ matrix.artifact }}/HydraHook-LocksmithLab.exe" --image $png
+          $output
+          if ($LASTEXITCODE -ne 5 -or $output -notcontains 'No matching lock geometry') {
+            throw 'Locksmith Lab did not decode and reject a blank PNG'
+          }
+          exit 0
 
       - name: Verify HydraHook.dll exports
         shell: pwsh
@@ -241,6 +304,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:samples\HydraHook-ImGui;samples\HydraHook-FPS;samples\HydraHook-DirectXTK"
           if ($LASTEXITCODE -ne 0) { throw "Samples build failed ($LASTEXITCODE)" }
+
+      - name: Build Locksmith overlay test
+        if: matrix.platform == 'x64'
+        shell: pwsh
+        run: |
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:samples\HydraHook-Locksmith"
+          if ($LASTEXITCODE -ne 0) { throw "Locksmith overlay build failed ($LASTEXITCODE)" }
+
+      - name: Upload Locksmith overlay test
+        if: matrix.platform == 'x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hydrahook-locksmith-overlay
+          path: bin/x64/HydraHook-Locksmith.dll
+          if-no-files-found: error
 
       - name: Stage sample release files
         shell: pwsh

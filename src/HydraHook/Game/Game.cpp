@@ -44,6 +44,7 @@ using namespace HydraHook::Core::Exceptions;
 #include <dxgi1_2.h>
 #include <dxgi1_4.h>
 #include <d3d12.h>
+#include <wrl/client.h>
 #include <Game/Hook/Direct3D10.h>
 #include <Game/Hook/Direct3D11.h>
 #include <Game/Hook/Direct3D12.h>
@@ -83,6 +84,21 @@ static std::unordered_map<IDXGISwapChain*, ID3D12CommandQueue*> g_d3d12SwapChain
 static std::unordered_map<ID3D12Device*, ID3D12CommandQueue*> g_d3d12DeviceToQueue;
 /// Suppresses D3D12 factory queue capture only on the worker thread while running temporary vtable probes.
 static thread_local bool g_suppressD3D12QueueCapture = false;
+
+static void RecordD3D12SwapChainQueue(IDXGISwapChain* chain, ID3D12CommandQueue* queue)
+{
+	std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
+	if (const auto it = g_d3d12SwapChainToQueue.find(chain); it != g_d3d12SwapChainToQueue.end())
+	{
+		it->second->Release();
+		g_d3d12SwapChainToQueue.erase(it);
+	}
+	if (queue)
+	{
+		g_d3d12SwapChainToQueue.emplace(chain, queue);
+		queue->AddRef();
+	}
+}
 
 struct ScopedSuppressD3D12QueueCapture
 {
@@ -410,7 +426,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	 */
 	try
 	{
-		if (!g_postQuitMessageHook.is_applied())
+		if (engine->MonitorThreadQuit && !g_postQuitMessageHook.is_applied())
 		g_postQuitMessageHook.apply((size_t)PostQuitMessage, [](int nExitCode)
 		{
 			PerformShutdownCleanup(engine, ShutdownOrigin::PostQuitMessageHook);
@@ -703,11 +719,9 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			if (SUCCEEDED(hrFactory) && pFactory)
 			{
 				void** pFactoryVtbl = *reinterpret_cast<void***>(pFactory);
-				constexpr int CreateSwapChainIndex = 10;
-				constexpr int CreateSwapChainForHwndIndex = 14;
-				const auto createSwapChainAddr = reinterpret_cast<size_t>(pFactoryVtbl[CreateSwapChainIndex]);
+				const auto createSwapChainAddr = reinterpret_cast<size_t>(pFactoryVtbl[DXGIHooking::Factory::CreateSwapChain]);
 				const auto createSwapChainForHwndAddr = reinterpret_cast<size_t>(
-					pFactoryVtbl[CreateSwapChainForHwndIndex]);
+					pFactoryVtbl[DXGIHooking::Factory::CreateSwapChainForHwnd]);
 				pFactory->Release();
 				pFactory = nullptr;
 
@@ -731,11 +745,8 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 							                            ID3D12CommandQueue* pQueue = nullptr;
 							                            if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&pQueue))))
 							                            {
-								                            std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
-								                            auto it = g_d3d12SwapChainToQueue.find(*ppSwapChain);
-								                            if (it != g_d3d12SwapChainToQueue.end() && it->second)
-									                            it->second->Release();
-								                            g_d3d12SwapChainToQueue[*ppSwapChain] = pQueue;
+								                            RecordD3D12SwapChainQueue(*ppSwapChain, pQueue);
+								                            pQueue->Release();
 							                            }
 						                            }
 						                            return ret;
@@ -773,12 +784,8 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 							                                   if (SUCCEEDED(
 								                                   pDevice->QueryInterface(IID_PPV_ARGS(&pQueue))))
 							                                   {
-								                                   std::lock_guard<std::mutex> lock(
-									                                   g_d3d12QueueMapMutex);
-								                                   auto it = g_d3d12SwapChainToQueue.find(*ppSwapChain);
-								                                   if (it != g_d3d12SwapChainToQueue.end() && it->second)
-									                                   it->second->Release();
-								                                   g_d3d12SwapChainToQueue[*ppSwapChain] = pQueue;
+								                                   RecordD3D12SwapChainQueue(*ppSwapChain, pQueue);
+								                                   pQueue->Release();
 							                                   }
 						                                   }
 						                                   return ret;
@@ -1225,7 +1232,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 								                                 "++ IDXGISwapChain::ResizeBuffers called");
 						                                 });
 
-						                                 HYDRAHOOK_EVT_PRE_EXTENSION pre;
+						                                 D3D12ResizePreExtension pre;
 						                                 HYDRAHOOK_EVT_PRE_EXTENSION_INIT(
 							                                 &pre, engine, engine->CustomContext);
 
@@ -1233,6 +1240,9 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 							                                 engine, EvtHydraHookD3D12PreResizeBuffers, chain,
 							                                 BufferCount, Width, Height, NewFormat, SwapChainFlags,
 							                                 &pre);
+
+						                                 if (pre.Deferred)
+						                                     return DXGI_ERROR_WAS_STILL_DRAWING;
 
 						                                 const auto ret = swapChainResizeBuffersHook.call_orig(
 							                                 chain, BufferCount, Width, Height, NewFormat,
@@ -1506,7 +1516,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 								                                  "++ IDXGISwapChain3::ResizeBuffers1 called (D3D12)");
 						                                  });
 
-						                                  HYDRAHOOK_EVT_PRE_EXTENSION pre;
+						                                  D3D12ResizePreExtension pre;
 						                                  HYDRAHOOK_EVT_PRE_EXTENSION_INIT(
 							                                  &pre, engine, engine->CustomContext);
 
@@ -1515,10 +1525,22 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 							                                  BufferCount, Width, Height, NewFormat, SwapChainFlags,
 							                                  &pre);
 
+						                                  if (pre.Deferred)
+						                                      return DXGI_ERROR_WAS_STILL_DRAWING;
+
 						                                  const auto ret = swapChainResizeBuffers1Hook.call_orig(
 							                                  chain, BufferCount, Width, Height, NewFormat,
 							                                  SwapChainFlags, pCreationNodeMask, ppPresentQueue);
 
+						                                  if (SUCCEEDED(ret))
+						                                  {
+						                                      DXGI_SWAP_CHAIN_DESC1 desc{};
+						                                      const auto count = BufferCount ? BufferCount :
+						                                          (SUCCEEDED(chain->GetDesc1(&desc)) ? desc.BufferCount : 0);
+						                                      Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+						                                      queue.Attach(GetUniformD3D12PresentQueue(count, ppPresentQueue));
+						                                      RecordD3D12SwapChainQueue(chain, queue.Get());
+						                                  }
 						                                  HYDRAHOOK_EVT_POST_EXTENSION post;
 						                                  HYDRAHOOK_EVT_POST_EXTENSION_INIT(
 							                                  &post, engine, engine->CustomContext);
@@ -1884,20 +1906,40 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	}
 }
 
-ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain)
+ID3D12CommandQueue* GetUniformD3D12PresentQueue(UINT bufferCount, IUnknown* const* presentQueues)
+{
+	if (!bufferCount || !presentQueues || !presentQueues[0])
+		return nullptr;
+	Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+	Microsoft::WRL::ComPtr<IUnknown> identity;
+	if (FAILED(presentQueues[0]->QueryInterface(IID_PPV_ARGS(&queue))) ||
+		queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT || FAILED(queue.As(&identity)))
+		return nullptr;
+	for (UINT i = 1; i < bufferCount; ++i)
+	{
+		Microsoft::WRL::ComPtr<IUnknown> other;
+		if (!presentQueues[i] || FAILED(presentQueues[i]->QueryInterface(IID_PPV_ARGS(&other))) || other.Get() != identity.Get())
+			return nullptr;
+	}
+	return queue.Detach();
+}
+
+ID3D12CommandQueue* GetD3D12CommandQueueForSwapChain(IDXGISwapChain* pSwapChain, bool requireRecordedQueue)
 {
 #ifndef HYDRAHOOK_NO_D3D12
 	if (!pSwapChain)
 		return nullptr;
 
 	std::lock_guard<std::mutex> lock(g_d3d12QueueMapMutex);
-	// 1. Early injection: captured from CreateSwapChain
+	// 1. Exact association from swap-chain creation or a successful ResizeBuffers1.
 	auto it = g_d3d12SwapChainToQueue.find(pSwapChain);
 	if (it != g_d3d12SwapChainToQueue.end() && it->second)
 	{
 		it->second->AddRef();
 		return it->second;
 	}
+	if (requireRecordedQueue)
+		return nullptr;
 	// 2. Mid-process injection: captured from ExecuteCommandLists at runtime
 	ID3D12Device* pDevice = nullptr;
 	if (SUCCEEDED(pSwapChain->GetDevice(IID_PPV_ARGS(&pDevice))) && pDevice)

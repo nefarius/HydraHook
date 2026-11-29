@@ -1,0 +1,483 @@
+#include "../../samples/HydraHook-Locksmith/Guidance.h"
+#include "../../samples/HydraHook-Locksmith/solver/PuzzleSolver.h"
+#include "../../samples/HydraHook-Locksmith/vision/LockInterface.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace
+{
+	using namespace locksmith;
+
+	void Check(bool passed, const char* description)
+	{
+		if (!passed)
+		{
+			std::cerr << description << '\n';
+			std::exit(1);
+		}
+	}
+
+	void TestMoveEffects()
+	{
+		const Topology topology{
+			{{-2, 2}, {-2, 2}, {-2, 2}},
+			{0, 0, 0},
+			{{{-1, -1, 0}}, {{0, 1, -1}}, {{1, 0, 1}}, {{0, 0, -1}}}
+		};
+		Check(ApplyMove(topology, {0, 0, 0}, 0) == State{-1, -1, 0},
+			"only the explicitly listed plates move even when their effects form a cycle");
+		Check(ApplyMove(topology, {0, 0, 0}, 1) == State{0, 1, -1},
+			"linked plates can move in opposite directions");
+		Check(ApplyMove(topology, {1, 1, 1}, 3) == State{1, 1, 0},
+			"an independent plate moves by itself");
+		Check(!ApplyMove(topology, {0, -2, 0}, 0), "linked boundary rejects the whole move");
+		Check(!ApplyMove(topology, {-2, 0, 0}, 0), "selected boundary rejects the move");
+		Check(!ApplyMove(topology, {0, 0, 0}, 4), "out-of-range action is invalid");
+
+		const Topology fullRange{{{-128, 127}}, {0}, {{{1}}, {{-1}}}};
+		Check(!ApplyMove(fullRange, {127}, 0) && !ApplyMove(fullRange, {-128}, 1),
+			"position math rejects overflow before narrowing");
+	}
+
+	void TestPuzzleIntegers()
+	{
+		std::istringstream input("min -3 -3\nmax +3 3\ninitial +1 -1\ngoal 0 0\nmove center -1 +1\n");
+		const auto puzzle = ReadPuzzle(input);
+		Check(puzzle.initial == State{1, -1} && puzzle.topology.actions[0].offsets == State{-1, 1},
+			"the parser accepts an optional leading plus");
+		for (const auto token : {"+", "+-1", "++1", "+128", "+2x"})
+		{
+			std::istringstream malformed("min " + std::string(token) + "\nmax 3\ninitial 0\ngoal 0\n");
+			bool rejected = false;
+			try { (void)ReadPuzzle(malformed); }
+			catch (const std::runtime_error&) { rejected = true; }
+			Check(rejected, "malformed or out-of-range plus tokens are rejected");
+		}
+	}
+
+	void TestShortestSolutionAndReplay()
+	{
+		const Topology topology{{{0, 2}, {0, 2}}, {2, 1}, {{{1, 0}}, {{0, 1}}, {{-1, 0}}}};
+		const State initial{0, 0};
+		const auto result = Solve(topology, initial);
+		Check(result.status == SolveStatus::Solved, "reachable goal is solved");
+		Check(result.moves == std::vector<ActionId>{0, 0, 1}, "BFS chooses a deterministic shortest path");
+		Check(Solve(topology, initial).moves == result.moves, "repeated searches return the same moves");
+		Check(VerifySolution(topology, initial, result.moves), "solution reaches the goal on replay");
+		Check(!VerifySolution(topology, {1, 0}, result.moves), "solution is checked against the supplied initial state");
+		Check(!VerifySolution(topology, initial, std::array<ActionId, 1>{0}), "partial path does not reach the goal");
+		Check(!VerifySolution(topology, initial, std::array<ActionId, 1>{3}), "replay rejects an unknown action");
+		const auto solved = Solve(topology, topology.goal);
+		Check(solved.status == SolveStatus::Solved && solved.moves.empty() && solved.visited == 1,
+			"the initial goal requires zero moves");
+	}
+
+	void TestLimitsAndValidation()
+	{
+		const Topology topology{{{0, 2}}, {1}, {{{2}}, {{-2}}}};
+		const auto exhausted = Solve(topology, {0});
+		Check(exhausted.status == SolveStatus::Unsolvable && exhausted.visited == 2,
+			"cycles visit each equal state only once before reporting unsolvable");
+		SearchLimits limits;
+		limits.maxVisited = 1;
+		const auto bounded = Solve(topology, {0}, limits);
+		Check(bounded.status == SolveStatus::BudgetExceeded && bounded.visited == 1,
+			"visited cap includes the root and is distinct from unsolvable");
+		limits.timeBudget = std::chrono::milliseconds(0);
+		Check(Solve(topology, {0}, limits).status == SolveStatus::BudgetExceeded,
+			"zero time budget prevents search");
+		std::stop_source stop;
+		stop.request_stop();
+		limits.stop = stop.get_token();
+		Check(Solve(topology, {0}, limits).status == SolveStatus::Cancelled,
+			"cancellation is distinct from budget exhaustion");
+
+		Check(Solve(topology, {}).status == SolveStatus::InvalidPuzzle, "missing state is invalid");
+		Check(Solve(topology, {3}).status == SolveStatus::InvalidPuzzle, "out-of-range initial state is invalid");
+		Check(Solve({{{0, 1}}, {2}, {}}, {0}).status == SolveStatus::InvalidPuzzle, "invalid goal");
+		Check(Solve({{{0, 1}}, {1}, {{{}}}}, {0}).status == SolveStatus::InvalidPuzzle, "invalid offsets");
+		Check(Solve({{{0, 1}}, {1}, {{{0}}}}, {0}).status == SolveStatus::InvalidPuzzle, "zero-effect action");
+		Check(Solve({{{0, 1}}, {1}, {}}, {0}).status == SolveStatus::Unsolvable,
+			"valid puzzle with no actions can be unsolvable");
+	}
+	void TestImageRecognition()
+	{
+		using namespace locksmith::vision;
+		constexpr std::size_t pitch = CalibratedWidth * 3u + 16;
+		std::vector<std::uint8_t> pixels(pitch * CalibratedHeight, 150);
+		const RgbFrame frame{CalibratedWidth, CalibratedHeight, pitch, pixels};
+		Check(ReadLock(frame).status == Status::NoMatch, "blank frame never exposes a puzzle");
+		Check(ReadLock({CalibratedWidth, CalibratedHeight, pitch, {}}).status == Status::UnsupportedFrame,
+			"a truncated RGB view is rejected");
+
+		// Painted hole centers for a synthetic frame at the calibration geometry.
+		using Point = std::array<int, 2>;
+		constexpr std::array<std::array<Point, 6>, 6> holes{{
+			{{{209, 66}, {228, 76}, {248, 86}, {268, 97}, {308, 119}, {328, 131}}},
+			{{{181, 82}, {200, 93}, {220, 103}, {240, 114}, {280, 137}, {300, 149}}},
+			{{{115, 79}, {134, 89}, {152, 100}, {171, 110}, {191, 121}, {210, 132}}},
+			{{{121, 116}, {141, 127}, {160, 138}, {180, 150}, {221, 173}, {241, 185}}},
+			{{{110, 146}, {130, 157}, {150, 169}, {191, 193}, {212, 205}, {232, 218}}},
+			{{{118, 186}, {160, 211}, {181, 224}, {202, 237}, {224, 250}, {246, 265}}}
+		}};
+		const auto paint = [&](Point point, int halfWidth, std::array<std::uint8_t, 3> rgb)
+		{
+			for (int dy = -1; dy <= 1; ++dy)
+			{
+				for (int dx = -halfWidth; dx <= halfWidth; ++dx)
+				{
+					const auto x = static_cast<std::size_t>(1330 + point[0] + dx);
+					const auto y = static_cast<std::size_t>(245 + point[1] + dy);
+					for (std::size_t channel = 0; channel < rgb.size(); ++channel)
+						pixels[y * pitch + x * 3 + channel] = rgb[channel];
+				}
+			}
+		};
+		for (std::size_t plate = 0; plate < holes.size(); ++plate)
+		{
+			for (const auto point : holes[plate])
+				paint(point, 3, {16, 16, 16});
+			if (plate == 4)
+			{
+				const auto partial = ReadLock(frame);
+				Check(partial.status == Status::Ambiguous && partial.positions.empty(),
+					"a partial arrangement does not publish positions");
+			}
+		}
+
+		const auto neutral = ReadLock(frame);
+		Check(neutral.status == Status::Recognized && neutral.positions == State{1, 1, 3, 1, 0, -2},
+			"all six synthetic positions are recovered with padded rows");
+		Check(!neutral.selected, "equal plate colors leave selection unknown");
+
+		for (const auto point : {Point{129, 190}, Point{149, 203}, Point{170, 215},
+			Point{191, 228}, Point{213, 242}, Point{235, 255}})
+			paint(point, 1, {135, 150, 174});
+		const auto selected = ReadLock(frame);
+		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
+
+		std::ranges::fill(pixels, 150);
+		for (std::size_t plate = 1; plate < 5; ++plate)
+			for (const auto point : holes[plate])
+				paint(point, 3, {16, 16, 16});
+		Check(ReadLock(frame).status == Status::Ambiguous, "four rows without a selected plate may be a moving six-plate lock");
+		Check(ReadFourPlateCandidate(frame) == State{1, 3, 1, 0}, "the lab can compare the ambiguous four-plate positions with its goal");
+		for (const auto point : {Point{120, 149}, Point{140, 160}, Point{160, 172}, Point{180, 184},
+			Point{201, 196}, Point{222, 209}})
+			paint(point, 1, {135, 150, 174});
+		const auto four = ReadLock(frame);
+		Check(four.status == Status::Recognized && four.positions == State{1, 3, 1, 0} && four.selected == 3,
+			"the four central tracks form a lock with a selected plate and both outer tracks absent");
+		for (const auto point : holes.front())
+			paint(point, 3, {16, 16, 16});
+		Check(ReadLock(frame).status == Status::Ambiguous, "an outer track prevents a partial six-plate read as four");
+
+		std::ranges::fill(pixels, 150);
+		// Hole centers are relative to the common capture region.
+		constexpr std::array<std::array<Point, 6>, 5> fivePlateHoles{{
+			{{{195, 73}, {214, 83}, {233, 94}, {253, 104}, {294, 127}, {315, 139}}},
+			{{{225, 122}, {266, 144}, {287, 156}, {308, 168}, {329, 181}, {352, 193}}},
+			{{{196, 140}, {236, 163}, {257, 175}, {279, 187}, {300, 199}, {322, 212}}},
+			{{{206, 182}, {227, 194}, {249, 207}, {271, 220}, {293, 233}, {315, 246}}},
+			{{{38, 118}, {57, 130}, {76, 141}, {95, 152}, {114, 164}, {134, 176}}}
+		}};
+		for (const auto& row : fivePlateHoles)
+			for (const auto point : row)
+				paint(point, 4, {16, 16, 16});
+		for (const auto point : {Point{205, 75}, Point{224, 86}, Point{244, 97}, Point{264, 108},
+			Point{284, 119}, Point{305, 131}})
+			paint(point, 1, {135, 150, 174});
+		const auto five = ReadLock(frame);
+		Check(five.status == Status::Recognized && five.positions == State{1, -2, -2, -3, 3} && five.selected == 0,
+			"the centered five-plate layout recovers positions and selection");
+
+		std::ranges::fill(pixels, 150);
+		for (const auto& row : fivePlateHoles)
+			for (const auto point : row)
+				paint(point, 4, {16, 16, 16});
+		for (const auto point : {Point{185, 38}, Point{204, 47}, Point{223, 57}, Point{242, 67},
+			Point{262, 78}, Point{282, 88}})
+			paint(point, 4, {16, 16, 16});
+		Check(ReadLock(frame).status == Status::Ambiguous, "one outer plate suppresses a false five-plate reading");
+		for (const auto point : {Point{144, 220}, Point{165, 233}, Point{187, 247}, Point{209, 261},
+			Point{231, 275}, Point{254, 290}})
+			paint(point, 4, {16, 16, 16});
+		for (const auto point : {Point{133, 211}, Point{154, 224}, Point{175, 237}, Point{197, 251},
+			Point{219, 265}, Point{242, 280}})
+			paint(point, 1, {135, 150, 174});
+		const auto seven = ReadLock(frame);
+		Check(seven.status == Status::Recognized && seven.positions == State{3, 1, -2, -2, -3, 3, -3} && seven.selected == 6,
+			"the seven-plate layout recovers the outer plates and the highlighted bottom plate");
+	}
+
+	void TestGuidance()
+	{
+		Puzzle profile;
+		profile.initial = {-1, -1, 0, 0, 0, 0};
+		profile.topology.ranges.assign(6, {-3, 3});
+		profile.topology.goal.assign(6, 0);
+		for (std::size_t plate = 0; plate < 6; ++plate)
+		{
+			for (Position step : {Position{1}, Position{-1}})
+			{
+				Action action{State(6, 0)};
+				action.offsets[plate] = step;
+				profile.topology.actions.push_back(action);
+				profile.actionNames.push_back("p" + std::to_string(plate + 1) + (step > 0 ? "-plus" : "-minus"));
+			}
+		}
+
+		Guidance guidance(profile);
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, profile.initial, 5};
+		Check(!guidance.Observe(reading), "one frame cannot arm guidance");
+		Check(guidance.Observe(reading) == Hint{0, 5, 'A', 2}, "opening state gets a verified hint");
+		reading.selected = 0;
+		Check(guidance.Observe(reading) == Hint{0, 0, 'A', 2}, "selection changes update the hint");
+		reading.positions[1] = 0;
+		Check(!guidance.Observe(reading), "a changed state first hides guidance");
+		Check(guidance.Observe(reading) == Hint{0, 0, 'A', 1}, "a deviation replans from the stable new state");
+
+		const vision::Reading missing{vision::Status::NoMatch, {}, 0, {}, {}};
+		for (int i = 0; i < 4; ++i)
+			Check(!guidance.Observe(missing), "a missing lock immediately hides guidance");
+		Check(!guidance.Observe(reading) && !guidance.Observe(reading), "after loss the profile requires the opening state");
+	}
+
+	void TestLearning()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		Learner::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		const auto sample = [&] { return learner.Observe(reading, time += 200ms); };
+		Check(!sample(), "the learner waits for a stable baseline");
+		const auto first = sample();
+		Check(first && first->hint == Hint{0, 0, 'A', 0}, "an unknown effect is offered as a probe");
+		learner.Key('A', time + 1ms);
+		reading.positions = {-1, 1, 0, 0, 0, 0};
+		Check(!sample(), "a changed frame alone does not teach the effect");
+		const auto solved = sample();
+		Check(solved && solved->learned == 1 && solved->hint == Hint{0, 0, 'A', 1},
+			"one observed linked effect is enough to solve from the new state");
+		reading.positions = {0, 0, 0, 0, 0, 0};
+		Check(!sample(), "centered positions clear the learner");
+
+		reading.positions = {0, 3, 0, 0, 0, 0};
+		(void)sample();
+		(void)sample();
+		learner.Key('A', time + 1ms);
+		(void)sample();
+		const auto waiting = sample();
+		Check(waiting && waiting->settling && waiting->learned == 0, "an unchanged frame waits for the move to settle");
+		(void)sample();
+		const auto blocked = sample();
+		Check(blocked && blocked->learned == 0 && blocked->hint == Hint{0, 0, 'D', 0},
+			"an unchanged probe is skipped at its current state without learning an effect");
+
+		learner.Key('D', time + 1ms);
+		learner.Key('D', time + 2ms);
+		reading.positions[0] = -1;
+		(void)sample();
+		const auto overlapping = sample();
+		Check(overlapping && overlapping->learned == 0, "overlapping taps cannot teach a move");
+		learner.Key('A', time + 1ms);
+		reading.selected = 1;
+		reading.positions[0] = 0;
+		(void)sample();
+		const auto changedPlate = sample();
+		Check(changedPlate && changedPlate->learned == 0, "a selection change cancels a pending probe");
+
+		// The layout change must clear a probe even if the selected index stays the same.
+		learner.Key('D', time + 1ms);
+		reading.positions = {-2, 2, 0, 0, 0};
+		(void)sample();
+		const auto five = sample();
+		Check(five && five->plateCount == 5 && five->learned == 0 && five->hint,
+			"a five-plate lock starts with a clean learning session");
+		learner.Key('A', time + 1ms);
+		reading.positions = {-2, 3, 0, 0, 0};
+		(void)sample();
+		const auto fiveLearned = sample();
+		Check(fiveLearned && fiveLearned->learned == 1, "the learner records effects on a five-plate lock");
+
+		reading.positions = {0, 0, 0, 0, 0, 0, -2};
+		reading.selected = 6;
+		(void)sample();
+		const auto seven = sample();
+		Check(seven && seven->plateCount == 7 && seven->learned == 0, "the seven-plate lock starts with a clean model");
+		learner.Key('A', time + 1ms);
+		++reading.positions.back();
+		(void)sample();
+		const auto sevenLearned = sample();
+		Check(sevenLearned && sevenLearned->learned == 1 && sevenLearned->hint == Hint{6, 6, 'A', 1},
+			"the learner solves using an observed effect on plate seven");
+
+		reading.positions = {0, 0, 0, -2};
+		reading.selected = 3;
+		(void)sample();
+		const auto four = sample();
+		Check(four && four->plateCount == 4 && four->learned == 0, "the four-plate lock starts with a clean model");
+		learner.Key('A', time + 1ms);
+		++reading.positions.back();
+		(void)sample();
+		const auto fourLearned = sample();
+		Check(fourLearned && fourLearned->learned == 1 && fourLearned->hint == Hint{3, 3, 'A', 1},
+			"the learner solves a four-plate lock using an observed effect");
+	}
+
+	void TestAutoRun()
+	{
+		using namespace std::chrono_literals;
+		AutoRun run;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0}, 1};
+		std::optional<LearningView> view = LearningView{
+			.hint = Hint{0, 1, 'A', 2}, .plateCount = 5, .expectedMove = State{-1, 1, 0, 0, 0}};
+		const auto sample = [&](bool ready = true) {
+			time += 200ms;
+			return run.Step(reading, view, time, time + 1ms, ready);
+		};
+		Check(!sample(), "auto mode begins disabled");
+		run.Start();
+		Check(!sample(false) && sample() == 'W', "auto mode selects one plate after input is ready");
+		Check(!sample() && !sample(), "an unchanged selection cannot trigger a second tap");
+		reading.selected = 0;
+		view->hint->selected = 0;
+		Check(!sample() && sample() == 'A', "two readings of the expected selection allow the move");
+		Check(!sample() && !sample(), "a known move waits for the predicted pin positions");
+		reading.positions = {-1, 1, 0, 0, 0};
+		view->hint->remaining = 1;
+		view->expectedMove = State(5, 0);
+		Check(!sample() && sample() == 'A', "the predicted positions advance the solution");
+		reading.positions[1] = 1;
+		reading.positions[0] = 0;
+		Check(!sample() && !sample() && !run.Active(), "a different stable position stops auto without another key");
+
+		run.Start();
+		view->expectedMove.reset();
+		view->hint = Hint{0, 0, 'A', 0};
+		Check(sample() == 'A', "auto mode can collect unknown move effects");
+		Check(!sample() && !sample() && !sample() && !sample(), "an unacknowledged probe never repeats automatically");
+		view->hint = Hint{0, 0, 'D', 0};
+		Check(sample() == 'D', "a settled blocked probe allows a different exploration move");
+		run.Expire(time + 2s);
+		Check(!run.Active() && !sample(), "loss of confirmation times out without sending another key");
+
+		run.Start();
+		reading.positions = {-1, 0, 0, 0, 0};
+		view->hint = Hint{0, 0, 'A', 1};
+		view->expectedMove = State(5, 0);
+		Check(sample() == 'A', "auto sends the final known move once");
+		reading = {vision::Status::NoMatch, {}, 0, {}, {}};
+		view.reset();
+		Check(!run.Step(reading, view, time, time + 2ms, true) && run.Active(), "a pre-tap frame cannot indicate that the lock closed");
+		Check(!sample() && run.Active(), "a single missing frame does not finish auto mode");
+		Check(!sample() && !run.Active(), "the lock closing after the final move ends auto mode without a timeout");
+	}
+
+	void TestAutoPickRecovery()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		AutoRun run;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		reading.pickCounter = vision::PickCounter{0xffu};
+		(void)learner.Observe(reading, time += 200ms);
+		(void)learner.Observe(reading, time += 200ms);
+		learner.Key('A', time + 1ms);
+		reading.positions = {-1, 1, 0, 0, 0, 0};
+		(void)learner.Observe(reading, time += 200ms);
+		const auto learned = learner.Observe(reading, time += 200ms);
+		Check(learned && learned->learned == 1, "the pre-break model includes a move effect");
+
+		reading.selected = 4;
+		(void)learner.Observe(reading, time += 200ms);
+		(void)learner.Observe(reading, time += 200ms);
+		run.Start();
+		auto probe = *learned;
+		probe.hint = Hint{4, 4, 'D', 0};
+		probe.expectedMove.reset();
+		Check(run.Step(reading, probe, time, time + 1ms, true) == 'D', "auto sends the probe that breaks the pick");
+		learner.Key('D', time + 1ms);
+
+		const auto sample = [&] {
+			time += 200ms;
+			const auto broken = run.ObservePick(reading, time);
+			if (broken)
+				learner.PickBroke(*broken);
+			const auto view = learner.Observe(reading, time, {}, run.ReplacingPick());
+			return run.Step(reading, view, time, time + 1ms, true);
+		};
+		reading.selected.reset();
+		(void)sample();
+		reading.pickCounter = vision::PickCounter{0xff00u};
+		Check(!sample() && run.ReplacingPick(), "the changed badge pauses further taps");
+		Check(!sample(), "the confirmed break waits for the replacement");
+		const auto pins = reading.positions;
+		reading.status = vision::Status::NoMatch;
+		reading.positions.clear();
+		for (int i = 0; i < 15; ++i)
+			Check(!sample() && run.Active(), "the model survives the pick replacement animation");
+		reading.status = vision::Status::Recognized;
+		reading.positions = pins;
+		reading.selected = 5;
+		Check(!sample() && sample() == 'W', "the replacement resumes from the reset selection");
+		Check(run.Active() && !run.ReplacingPick(), "the runner returns to auto mode with the learned route");
+	}
+
+	void TestResumeAndAlternateProbe()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		Learner::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {0, -1, 0, 0, 0, 0}, 0};
+		const auto sample = [&] { return learner.Observe(reading, time += 200ms); };
+		(void)sample();
+		(void)sample();
+		learner.Key('A', time + 1ms);
+		reading.positions[0] = 1;
+		(void)sample();
+		const auto beforeBreak = sample();
+		Check(beforeBreak && beforeBreak->learned == 1 && beforeBreak->hint == Hint{0, 0, 'D', 0},
+			"the learner initially suggests the unmeasured reverse effect");
+		learner.PickBroke({{2, -1, 0, 0, 0, 0}, 0, 'D'});
+		(void)sample();
+		const auto afterBreak = sample();
+		Check(afterBreak && afterBreak->hint == Hint{1, 0, 'A', 0},
+			"a probe that broke a pick is deprioritized even at a different position");
+
+		const vision::Reading missing{vision::Status::NoMatch, {}, 0, {}, {}};
+		for (int i = 0; i < 4; ++i)
+			(void)learner.Observe(missing, time += 200ms);
+		(void)sample();
+		const auto reopened = sample();
+		Check(reopened && reopened->learned == 0, "opening another lock starts a fresh model by default");
+		Check(!learner.Resume(5) && learner.Resume(6), "a deliberate resume requires the previous plate count");
+		(void)sample();
+		const auto resumed = sample();
+		Check(resumed && resumed->learned == 1 && resumed->hint == afterBreak->hint,
+			"resuming retains learned effects and the priority of alternate probes");
+	}
+
+}
+
+int main()
+{
+	TestMoveEffects();
+	TestPuzzleIntegers();
+	TestShortestSolutionAndReplay();
+	TestLimitsAndValidation();
+	TestImageRecognition();
+	TestGuidance();
+	TestLearning();
+	TestAutoRun();
+	TestAutoPickRecovery();
+	TestResumeAndAlternateProbe();
+	std::cout << "Locksmith solver and vision tests passed\n";
+}

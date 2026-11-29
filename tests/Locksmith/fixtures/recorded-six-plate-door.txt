@@ -1,0 +1,18 @@
+# Calibrated from the six-plate door recording. See docs/locksmith/puzzle-mechanics.md.
+# Small cave behind Cavalorn's hut. Difficulty 3 of 4, build CL 176207, lockpicking rank II.
+min -3 -3 -3 -3 -3 -3
+max 3 3 3 3 3 3
+initial 1 1 3 1 0 -2
+goal 0 0 0 0 0 0
+move p1-plus 1 0 0 0 0 1
+move p1-minus -1 0 0 0 0 -1
+move p2-plus 1 1 0 0 0 0
+move p2-minus -1 -1 0 0 0 0
+move p3-plus 1 0 1 -1 -1 0
+move p3-minus -1 0 -1 1 1 0
+move p4-plus 0 -1 0 1 0 1
+move p4-minus 0 1 0 -1 0 -1
+move p5-plus 0 0 0 0 1 0
+move p5-minus 0 0 0 0 -1 0
+move p6-plus 0 0 0 1 -1 1
+move p6-minus 0 0 0 -1 1 -1

@@ -1,0 +1,17 @@
+# Difficulty-3 chest tested on the Windows VM. See docs/locksmith/puzzle-mechanics.md.
+min -3 -3 -3 -3 -3 -3
+max 3 3 3 3 3 3
+initial -2 -3 -3 -3 -2 1
+goal 0 0 0 0 0 0
+move p1-plus 1 0 0 0 0 1
+move p1-minus -1 0 0 0 0 -1
+move p2-plus 0 1 0 0 0 0
+move p2-minus 0 -1 0 0 0 0
+move p3-plus 0 0 1 0 0 1
+move p3-minus 0 0 -1 0 0 -1
+move p4-plus 0 0 0 1 0 -1
+move p4-minus 0 0 0 -1 0 1
+move p5-plus -1 -1 0 0 1 -1
+move p5-minus 1 1 0 0 -1 1
+move p6-plus 0 0 0 0 0 1
+move p6-minus 0 0 0 0 0 -1
