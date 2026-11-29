@@ -16,3 +16,5 @@ This folder contains sample libraries that demonstrate how to render custom cont
 The [shared D3D12 frame capture utility](../docs/locksmith/frame-capture.md) is exercised by a synthetic WARP host.
 
 The D3D12 samples check the current back buffer’s queue before submitting work. If a swap chain uses multiple queues, a sample submits only on frames that match its initialized queue.
+
+The shared ImGui and FPS host requires a verified D3D12 queue and skips frames when verification is unavailable.

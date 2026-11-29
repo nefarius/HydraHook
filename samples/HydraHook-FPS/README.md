@@ -65,4 +65,6 @@ The label refreshes at most twice per second and shows `-- FPS` during warm-up. 
 
 ## Size
 
+The shared host applies the [ImGui sample’s D3D12 queue requirements](../HydraHook-ImGui/README.md#usage) to the FPS overlay.
+
 `Release` builds use `/O1`, string pooling, and `/Gw`. The menu uses only core ImGui widgets and the INI code uses Win32 file calls, with no `<filesystem>` or iostreams.
