@@ -29,6 +29,8 @@ Without a profile file, the overlay records the effect of one foreground A or D 
 
 On the Gothic VM, the existing injector swapped the profiled overlay for the learner in the same game process. On a different difficulty-4 door, the learner measured 11 of 12 effects and then offered a 21-move solution. The log recorded every remaining count from 21 to 1, including a sequence alternating between plates 2 and 3. The final D tap on plate 6 opened the door and cleared the overlay. [Windows build](https://github.com/nefarius/HydraHook/actions/runs/46220991037)
 
+On the reloaded difficulty-3 five-plate door, Ctrl+Shift+F8 started auto mode from zero learned effects. It measured all 10 effects, planned 18 solution moves, and opened the door after 69 total taps including plate selections and probes. Runtime injection kept the same game process. A separate regression covers Gothic closing the lock screen between captures after the final move. [Windows build used in the VM](https://github.com/nefarius/HydraHook/actions/runs/46223571997)
+
 ## Offline verification
 
 - Built the standard-library solver tests and lab with GCC in C++23 mode and strict conversion warnings.

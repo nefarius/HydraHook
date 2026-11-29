@@ -69,6 +69,7 @@ namespace locksmith
 		std::optional<Pending> pending_;
 		State previousPositions_;
 		std::optional<std::size_t> previousSelected_;
+		bool lockMissing_ = false;
 		unsigned inputs_ = 0;
 		bool active_ = false;
 	};

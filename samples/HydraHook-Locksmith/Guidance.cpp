@@ -275,6 +275,17 @@ namespace locksmith
 			return {};
 		const bool stable = reading.status == vision::Status::Recognized && reading.selected &&
 			previousSelected_ == reading.selected && previousPositions_ == reading.positions;
+		const bool missing = reading.status == vision::Status::NoMatch;
+		// Gothic can close the lock between captures as soon as the final pin centers.
+		if (pending_ && pending_->expected && captured > pending_->sent &&
+			std::ranges::all_of(*pending_->expected, [](Position position) { return position == 0; }) &&
+			((missing && lockMissing_) || (reading.status == vision::Status::Recognized &&
+				reading.positions == *pending_->expected && previousPositions_ == reading.positions)))
+		{
+			Stop();
+			return {};
+		}
+		lockMissing_ = missing;
 		previousSelected_ = reading.selected;
 		previousPositions_ = reading.positions;
 		if (!view && !pending_)
@@ -334,6 +345,7 @@ namespace locksmith
 		}
 		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now};
 		previousSelected_.reset();
+		lockMissing_ = false;
 		++inputs_;
 		return key;
 	}

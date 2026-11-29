@@ -291,6 +291,16 @@ namespace
 		Check(sample() == 'D', "a settled blocked probe allows a different exploration move");
 		run.Expire(time + 2s);
 		Check(!run.Active() && !sample(), "loss of confirmation times out without sending another key");
+
+		run.Start();
+		reading.positions = {-1, 0, 0, 0, 0};
+		view->hint = Hint{0, 0, 'A', 1};
+		view->expectedMove = State(5, 0);
+		Check(sample() == 'A', "auto sends the final known move once");
+		reading = {vision::Status::NoMatch, {}, 0, {}, {}};
+		view.reset();
+		Check(!sample() && run.Active(), "a single missing frame does not finish auto mode");
+		Check(!sample() && !run.Active(), "the lock closing after the final move ends auto mode without a timeout");
 	}
 
 }
