@@ -12,6 +12,7 @@ CREATE_SUBDIRS         = NO
 # Input. Markdown files listed here are included even though FILE_PATTERNS is source only.
 INPUT                  = docs/mainpage.md \
                          docs/architecture.md \
+                         docs/performance.md \
                          include/HydraHook \
                          src/HydraHook
 FILE_PATTERNS          = *.h *.hpp *.cpp *.c
