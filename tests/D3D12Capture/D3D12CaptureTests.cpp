@@ -12,7 +12,6 @@
 namespace
 {
 	using Microsoft::WRL::ComPtr;
-	using namespace hydrahook::samples;
 	using namespace std::chrono_literals;
 	using Clock = std::chrono::steady_clock;
 
