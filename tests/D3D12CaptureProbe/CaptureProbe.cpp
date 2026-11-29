@@ -7,7 +7,7 @@
 #include "../../samples/common/D3D12FrameCapture.h"
 
 #include <wrl/client.h>
-#include <detours.h>
+#include <detours/detours.h>
 
 #include <chrono>
 #include <filesystem>
