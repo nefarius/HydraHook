@@ -418,9 +418,10 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 	{
 		return explicitUnload ? HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE : RetainEngine(logger, reason);
 	};
-	// Clone before the destroy lock so a blocking logger wait cannot stall
-	// competing destroy try-locks. DllMain still try-locks inside the clone.
-	auto logger = HydraHookCloneRegisteredLogger("api", explicitUnload);
+	// Explicit unload may block on the logger lock, so clone before taking
+	// the destroy lock. DllMain does not log: a sync warn can flush under the
+	// loader lock and delay the no-wait retain path.
+	auto logger = explicitUnload ? HydraHookCloneRegisteredLogger("api") : nullptr;
 	SrwTryExclusiveLock destroy(&g_engineDestroyLock);
 	if (!destroy)
 		return incomplete(logger, "Engine kept alive; another destroy is running");
@@ -1055,28 +1056,13 @@ void HydraHookLoggingDisableAsync()
 	pool.reset();
 }
 
-std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel, bool allowAsync)
+std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel)
 {
-	const auto clone = [channel, allowAsync]() -> std::shared_ptr<spdlog::logger>
-	{
-		auto base = spdlog::get("HYDRAHOOK");
-		if (!base)
-			return nullptr;
-		if (!allowAsync && std::dynamic_pointer_cast<spdlog::async_logger>(base))
-			return nullptr;
-		return channel ? base->clone(channel) : base;
-	};
-
-	if (allowAsync)
-	{
-		SrwSharedLock lock(&g_hostLoggerLock);
-		return clone();
-	}
-
-	SrwTrySharedLock lock(&g_hostLoggerLock);
-	if (!lock)
+	SrwSharedLock lock(&g_hostLoggerLock);
+	auto base = spdlog::get("HYDRAHOOK");
+	if (!base)
 		return nullptr;
-	return clone();
+	return channel ? base->clone(channel) : base;
 }
 
 /**
