@@ -107,7 +107,7 @@ Signed x86 and x64 archives are published on [GitHub Releases](https://github.co
 
 For a ready-to-use FPS counter, build the [HydraHook-FPS sample](samples/HydraHook-FPS/).
 
-The core CI job also builds the [Locksmith offline lab](samples/HydraHook-LocksmithLab/), runs its solver and vision tests, and checks synthetic and transcribed puzzle fixtures.
+The core CI job runs a [D3D12 WARP capture test](docs/locksmith/frame-capture.md). It also builds the [Locksmith offline lab](samples/HydraHook-LocksmithLab/), runs its solver and vision tests, and checks synthetic and transcribed puzzle fixtures.
 
 Inject the resulting host library (e.g. `HydraHook-ImGui.dll`) into the target process with [Injector](https://github.com/nefarius/Injector) or [HydraHookManager](https://github.com/nefarius/HydraHookManager). The following example loads the [imgui sample](samples/HydraHook-ImGui):
 

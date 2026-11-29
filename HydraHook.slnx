@@ -44,6 +44,12 @@
     <File Path="vcpkg.json" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/D3D12Capture/HydraHookD3D12CaptureTests.vcxproj" Id="d938e7d6-20cc-4b31-bb09-bee1199c02b2">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+      <Build Solution="Debug|*" Project="false" />
+      <Build Solution="Release|*" Project="false" />
+    </Project>
     <Project Path="tests/cpp/HydraHookTestHost.vcxproj" Id="c2f5d4b3-7011-4b88-ae32-3d8b9c6f2002">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />

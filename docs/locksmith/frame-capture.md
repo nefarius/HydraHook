@@ -1,0 +1,25 @@
+# D3D12 frame capture
+
+[The sample utility](../../samples/common/D3D12FrameCapture.h) reads the active back buffer of one D3D12 swap chain. It depends on D3D12 and DXGI. The caller supplies the direct queue that owns presentation for the swap chain. A queue on the same device is insufficient to establish ordering. The utility validates device identity and supports single-node devices.
+
+## Submission and consumption
+
+1. Initialize on a lifecycle path with both producer and consumer idle. The utility allocates three readback buffers, command allocators, and command lists for the current back-buffer description.
+2. In pre-present, after the game puts its active back buffer into PRESENT state, call `TryCapture` before submitting any overlay draw. The utility records PRESENT → COPY_SOURCE, copies the active subresource into a readback buffer, restores PRESENT, and signals a fence on the presentation queue. It skips a busy ring and uses a try-lock to skip contention with the consumer. It performs no CPU fence wait.
+3. On a worker, poll `TryReadLatest`. Once the fence has reached a slot, the worker copies out its pixels and frees that slot and any older completed slots. The returned frame owns its data and can outlive the utility. The utility retains the source buffer through GPU completion, and each slot remains reserved until the worker releases it.
+4. Stop producer and consumer calls before `Close` on a lifecycle thread. Close discards pending results, waits up to the supplied timeout for submitted copies, and releases the swap-chain references needed for resize. After a successful resize or rehook, initialize again. If close fails, keep callbacks stopped and retry before resizing or unloading. A confirmed device removal also allows release. If destruction follows an unconfirmed drain, the destructor attempts bounded cleanup and retains potentially GPU-owned resources until process exit if that attempt fails.
+
+`TryCapture` and `TryReadLatest` return `S_OK` for a submission or a delivered frame, `S_FALSE` when they have no work to report, and a failing HRESULT for errors. With `OnDemand`, `RequestCapture` provides a coalesced one-shot capture. `Periodic` defaults to 200 ms and accepts explicit demand between scheduled captures. `Disabled` pauses new submissions. A busy slot preserves a request for a later callback. A successful close clears outstanding requests. Frame IDs advance across reinitialization of the same utility object. Capture timestamps use the monotonic clock.
+
+The worker honors the D3D12 footprint row pitch and publishes tightly packed rows in native channel order. The supported SDR formats are RGBA8 and BGRA8 UNORM. HDR10 and scRGB are rejected during initialization. Supporting HDR requires identifying the swap chain’s color space and validating any conversion to the vision pipeline’s SDR input. [D3D12 readback footprint](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getcopyablefootprints)
+
+## Synthetic host
+
+`HydraHookD3D12CaptureTests` creates a hidden window, a WARP device, and a flip-model swap chain on a known direct queue. It blocks GPU advancement with a queue fence while filling the ring, tests a timed-out close, and releases the gate only after the submissions return. Red and blue test bands at nonaligned pixel widths exercise row padding, color order, and orientation. A green draw submitted after capture verifies that a later overlay does not appear in the readback. The host also exercises repeated BGRA resize and restart, one-shot and periodic controls, and forced device removal. [D3D12 device removal](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device5-removedevice)
+
+```powershell
+msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 "/t:tests\HydraHookD3D12CaptureTests"
+bin\x64\HydraHookD3D12CaptureTests.exe
+```
+
+For live integration, confirm the presentation queue association in Gothic before enabling capture. The present queue is known directly in the synthetic host. HydraHook's fallback for attaching after swap-chain creation currently tracks the most recently seen direct queue on the device. Overlay integration also needs to quiesce both callbacks and drain the capture before resize or unhook.

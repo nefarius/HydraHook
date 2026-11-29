@@ -11,3 +11,5 @@ This folder contains sample libraries that demonstrate how to render custom cont
 | [HydraHook-DirectXTK](HydraHook-DirectXTK/) | DirectX 11 text rendering using DirectXTK SpriteFont |
 | [HydraHook-OpenCV](HydraHook-OpenCV/) | OpenCV perception pipeline with an ImGui overlay. D3D11 capture and its ImGui overlay support x86 and x64. D3D12 capture and its ImGui overlay support x64 only. State lives in the engine custom context, which is retained if an unhook wait is unconfirmed |
 | [HydraHook-LocksmithLab](HydraHook-LocksmithLab/) | Offline solver lab for the in-development [Locksmith sample](HydraHook-Locksmith/). Reads the positions and highlighted plate in the calibrated six-plate screenshot layout and solves puzzles with a supplied action table |
+
+The [shared D3D12 frame capture utility](../docs/locksmith/frame-capture.md) is exercised by a synthetic WARP host.

@@ -102,7 +102,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests;tests\HydraHook-LocksmithTests;samples\HydraHook-LocksmithLab"
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests;tests\HydraHookD3D12CaptureTests;tests\HydraHook-LocksmithTests;samples\HydraHook-LocksmithLab"
           if ($LASTEXITCODE -ne 0) { throw "Core Release_LIB build failed ($LASTEXITCODE)" }
 
       - name: Build standalone HydraHook.dll
@@ -121,6 +121,13 @@ jobs:
             & (Join-Path $bin $exe)
             if ($LASTEXITCODE -ne 0) { throw "$exe failed with exit code $LASTEXITCODE" }
           }
+
+      - name: Run D3D12 WARP capture test
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          & "bin/${{ matrix.artifact }}/HydraHookD3D12CaptureTests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "D3D12 capture test failed ($LASTEXITCODE)" }
 
       - name: Run Locksmith Lab fixtures
         shell: pwsh
