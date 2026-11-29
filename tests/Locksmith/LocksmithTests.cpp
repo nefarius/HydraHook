@@ -144,6 +144,21 @@ namespace
 		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
 
 		std::ranges::fill(pixels, 150);
+		for (std::size_t plate = 1; plate < 5; ++plate)
+			for (const auto point : holes[plate])
+				paint(point, 3, {16, 16, 16});
+		Check(ReadLock(frame).status == Status::Ambiguous, "four rows without a selected plate may be a moving six-plate lock");
+		for (const auto point : {Point{120, 149}, Point{140, 160}, Point{160, 172}, Point{180, 184},
+			Point{201, 196}, Point{222, 209}})
+			paint(point, 1, {135, 150, 174});
+		const auto four = ReadLock(frame);
+		Check(four.status == Status::Recognized && four.positions == State{1, 3, 1, 0} && four.selected == 3,
+			"the four central tracks form a lock with a selected plate and both outer tracks absent");
+		for (const auto point : holes.front())
+			paint(point, 3, {16, 16, 16});
+		Check(ReadLock(frame).status == Status::Ambiguous, "an outer track prevents a partial six-plate read as four");
+
+		std::ranges::fill(pixels, 150);
 		// Hole centers are relative to the common capture region.
 		constexpr std::array<std::array<Point, 6>, 5> fivePlateHoles{{
 			{{{195, 73}, {214, 83}, {233, 94}, {253, 104}, {294, 127}, {315, 139}}},
@@ -282,6 +297,18 @@ namespace
 		const auto sevenLearned = sample();
 		Check(sevenLearned && sevenLearned->learned == 1 && sevenLearned->hint == Hint{6, 6, 'A', 1},
 			"the learner solves using an observed effect on plate seven");
+
+		reading.positions = {0, 0, 0, -2};
+		reading.selected = 3;
+		(void)sample();
+		const auto four = sample();
+		Check(four && four->plateCount == 4 && four->learned == 0, "the four-plate lock starts with a clean model");
+		learner.Key('A', time + 1ms);
+		++reading.positions.back();
+		(void)sample();
+		const auto fourLearned = sample();
+		Check(fourLearned && fourLearned->learned == 1 && fourLearned->hint == Hint{3, 3, 'A', 1},
+			"the learner solves a four-plate lock using an observed effect");
 	}
 
 	void TestAutoRun()

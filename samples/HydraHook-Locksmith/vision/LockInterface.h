@@ -12,7 +12,7 @@ namespace locksmith::vision
 {
 	inline constexpr unsigned CalibratedWidth = 1920;
 	inline constexpr unsigned CalibratedHeight = 1080;
-	inline constexpr std::size_t MinPlates = 5;
+	inline constexpr std::size_t MinPlates = 4;
 	inline constexpr std::size_t MaxPlates = 7;
 
 	struct Point
@@ -59,7 +59,7 @@ namespace locksmith::vision
 		std::optional<PickCounter> pickCounter{};
 	};
 
-	// Calibrated for five- through seven-plate locks at native 1920x1080. Plate order is top to bottom.
+	// Calibrated for four- through seven-plate locks at native 1920x1080. Plate order is top to bottom.
 	Reading ReadLock(const RgbFrame& frame);
 	Point PinCenter(std::size_t plateCount, std::size_t plate);
 }

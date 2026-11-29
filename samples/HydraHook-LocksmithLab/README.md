@@ -1,6 +1,6 @@
 # HydraHook-LocksmithLab
 
-The lab reads calibrated five-, six-, and seven-plate layouts from a rendered screenshot and solves slider puzzles from an explicit action table. It replays the result before printing move names. It requires a C++23 compiler. Build the sample and its tests with the `Release_LIB` solution configuration.
+The lab reads calibrated layouts with four through seven plates from a rendered screenshot and solves slider puzzles from an explicit action table. It replays the result before printing move names. It requires a C++23 compiler. Build the sample and its tests with the `Release_LIB` solution configuration.
 
 ```powershell
 msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 "/t:samples\HydraHook-LocksmithLab;tests\HydraHook-LocksmithTests"

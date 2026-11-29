@@ -52,7 +52,8 @@ namespace locksmith::vision
 			tracks.back() = Interpolate(SixTracks[4], SixTracks[5], 1.5);
 			return tracks;
 		}();
-		constexpr auto FiveTracks = std::span(SevenTracks).subspan<1, MinPlates>();
+		constexpr auto FourTracks = std::span(SixTracks).subspan<1, 4>();
+		constexpr auto FiveTracks = std::span(SevenTracks).subspan<1, 5>();
 
 		Point Project(const PlateTrack& track, double offset)
 		{
@@ -216,6 +217,21 @@ namespace locksmith::vision
 			return {Status::Recognized, PlateRegion, confidence, std::move(positions), selected};
 		}
 
+		Reading ReadFamily(const RgbFrame& frame, std::span<const PlateTrack> outer, std::span<const PlateTrack> inner)
+		{
+			bool outerMatch = false;
+			auto wide = ReadLayout(frame, outer, &outerMatch);
+			if (wide.status == Status::Recognized)
+				return wide;
+			auto narrow = ReadLayout(frame, inner);
+			if (narrow.status != Status::Recognized)
+				return wide;
+			// The inner four rows can briefly match while a six-plate lock animates.
+			if (outerMatch || (inner.size() == FourTracks.size() && !narrow.selected))
+				return {Status::Ambiguous, PlateRegion, narrow.confidence, {}, {}};
+			return narrow;
+		}
+
 		std::optional<PickCounter> ReadPickCounter(const RgbFrame& frame)
 		{
 			// The counter uses a fixed peach badge and dark digits below the pick icon.
@@ -251,6 +267,8 @@ namespace locksmith::vision
 
 	Point PinCenter(std::size_t plateCount, std::size_t plate)
 	{
+		if (plateCount == FourTracks.size() && plate < plateCount)
+			return Project(FourTracks[plate], 0);
 		if (plateCount == SevenTracks.size() && plate < plateCount)
 			return Project(SevenTracks[plate], 0);
 		if (plateCount == FiveTracks.size() && plate < plateCount)
@@ -270,25 +288,13 @@ namespace locksmith::vision
 
 	static Reading ReadGeometry(const RgbFrame& frame)
 	{
-		auto six = ReadLayout(frame, SixTracks);
-		bool outerMatch = false;
-		auto seven = ReadLayout(frame, SevenTracks, &outerMatch);
-		if (seven.status == Status::Recognized)
-		{
-			if (six.status == Status::Recognized)
-				return {Status::Ambiguous, PlateRegion, std::max(six.confidence, seven.confidence), {}, {}};
-			return seven;
-		}
-		auto five = ReadLayout(frame, FiveTracks);
-		if (five.status == Status::Recognized && outerMatch)
-			return {Status::Ambiguous, PlateRegion, five.confidence, {}, {}};
-		if (six.status == Status::Recognized && five.status == Status::Recognized)
-			return {Status::Ambiguous, PlateRegion, std::max(six.confidence, five.confidence), {}, {}};
-		if (five.status == Status::Recognized || (six.status == Status::NoMatch && five.status == Status::Ambiguous))
-			return five;
-		if (six.status == Status::NoMatch && seven.status == Status::Ambiguous)
-			return seven;
-		return six;
+		auto even = ReadFamily(frame, SixTracks, FourTracks);
+		auto odd = ReadFamily(frame, SevenTracks, FiveTracks);
+		if (even.status == Status::Recognized && odd.status == Status::Recognized)
+			return {Status::Ambiguous, PlateRegion, std::max(even.confidence, odd.confidence), {}, {}};
+		if (odd.status == Status::Recognized || (even.status == Status::NoMatch && odd.status == Status::Ambiguous))
+			return odd;
+		return even;
 	}
 
 	Reading ReadLock(const RgbFrame& frame)
