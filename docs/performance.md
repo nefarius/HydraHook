@@ -14,6 +14,19 @@ PresentMon 2.6.0 recorded three 35-second windows in the same Gothic 1 Remake pr
 
 Both loaded windows had a higher mean frame interval and p95 GPU busy time. The p99 moved in both directions. This single scene measures the combined cost of the sample and core hooks. It does not isolate readback cost, establish an overhead bound for other scenes, or measure the other samples.
 
+## Regional readback in Gothic
+
+The same paused scene, swap chain, capture cadence, and 35-second windows were used for two alternating runs of the released and regional versions. Gothic reported a 500×610 readback on its verified presentation queue in both regional runs. Neither version drew the overlay during the measured windows.
+
+| Condition | Presents | Mean frame interval (ms) | p95 (ms) | p99 (ms) | Frames over 20 ms | p95 GPU busy (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Released full frame | 1,985 | 16.86 | 19.84 | 23.43 | 87 | 15.51 |
+| Regional readback | 1,980 | 16.92 | 21.01 | 25.20 | 155 | 15.14 |
+| Released full frame | 1,972 | 16.95 | 20.69 | 24.46 | 145 | 15.56 |
+| Regional readback | 1,993 | 16.77 | 20.53 | 24.53 | 134 | 15.14 |
+
+The regional version reduced p95 GPU busy time by 0.37–0.42 ms relative to the preceding released runs. Mean frame intervals and long-frame counts moved in opposite directions across the pairs. The measurements do not establish a frame-pacing improvement.
+
 ## Sample and core audit
 
 | Path | Work to reduce | Follow-up |
