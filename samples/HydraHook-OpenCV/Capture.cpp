@@ -219,6 +219,9 @@ static void Capture_GetResults(OpenCVContext& ctx, PerceptionResults& out)
 static void WorkerThreadProc(OpenCVContext* ctx)
 {
 	using namespace std::chrono_literals;
+	// Keep perception on this joinable worker. OpenCV's MSVC scheduler can
+	// retain a static DLL reference after the sample has stopped.
+	cv::setNumThreads(1);
 	auto& pending = ctx->pending;
 
 	while (ctx->workerRunning)
