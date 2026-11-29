@@ -347,9 +347,13 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		break;
 	}
 
-	auto logger = HydraHookCloneRegisteredLogger(logChannel);
-	if (logger)
-		logger->info(logMessage);
+	std::shared_ptr<spdlog::logger> logger;
+	if (origin != ShutdownOrigin::DllMainProcessDetach)
+	{
+		logger = HydraHookCloneRegisteredLogger(logChannel);
+		if (logger)
+			logger->info(logMessage);
+	}
 
 	if (origin == ShutdownOrigin::ExitProcessHook)
 	{
