@@ -136,14 +136,6 @@ namespace locksmith
 				const auto& state = *nodes[candidate.node].state;
 				if (seen.find(state)->second.node != candidate.node)
 					continue;
-				if (state == topology.goal)
-				{
-					std::vector<ActionId> moves;
-					for (std::size_t node = candidate.node; node != 0; node = nodes[node].parent)
-						moves.push_back(nodes[node].action);
-					std::ranges::reverse(moves);
-					return {SolveStatus::Solved, std::move(moves), seen.size()};
-				}
 
 				const auto distance = candidate.estimate - candidate.remaining + 1;
 				for (ActionId action = 0; action < topology.actions.size(); ++action)
@@ -169,6 +161,16 @@ namespace locksmith
 						existing->second = {distance, nodes.size()};
 					}
 					nodes.push_back({&existing->first, candidate.node, action});
+					if (existing->first == topology.goal)
+					{
+						// A predecessor one move from the goal has a remaining bound
+						// of exactly one, so its queue priority proves this path is shortest.
+						std::vector<ActionId> moves;
+						for (std::size_t node = nodes.size() - 1; node != 0; node = nodes[node].parent)
+							moves.push_back(nodes[node].action);
+						std::ranges::reverse(moves);
+						return {SolveStatus::Solved, std::move(moves), seen.size()};
+					}
 					const auto estimate = remaining(existing->first);
 					frontier.push({distance + estimate, estimate, nodes.size() - 1});
 				}

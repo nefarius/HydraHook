@@ -100,6 +100,13 @@ namespace
 		Check(bounded.status == SolveStatus::BudgetExceeded && bounded.visited == limits.maxVisited,
 			"directed search respects the visit budget");
 
+		const Topology shortRoute{std::vector<PositionRange>(7, {0, 1}), {1, 0, 0, 0, 0, 0, 0},
+			{{{1, 0, 0, 0, 0, 0, 0}}, {{0, 1, 0, 0, 0, 0, 0}}}};
+		limits.maxVisited = 2;
+		const auto atLimit = Solve(shortRoute, State(7, 0), limits);
+		Check(atLimit.status == SolveStatus::Solved && atLimit.moves == std::vector<ActionId>{0} &&
+			atLimit.visited == limits.maxVisited, "a goal admitted at the visit limit is returned");
+
 		Topology directed{std::vector<PositionRange>(7, {0, 2}), {2, 0, 0, 0, 0, 0, 0},
 			{{{1, 1, 0, 0, 0, 0, 0}}, {{0, -1, 0, 0, 0, 0, 0}}}};
 		const State start(7, 0);
