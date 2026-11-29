@@ -301,6 +301,7 @@ jobs:
             samples\HydraHook-ImGui\HydraHook-ImGui.rc
             samples\HydraHook-FPS\HydraHook-FPS.rc
             samples\HydraHook-DirectXTK\HydraHook-DirectXTK.rc
+            samples\HydraHook-Locksmith\HydraHook-Locksmith.rc
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
@@ -312,12 +313,16 @@ jobs:
           msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:samples\HydraHook-ImGui;samples\HydraHook-FPS;samples\HydraHook-DirectXTK"
           if ($LASTEXITCODE -ne 0) { throw "Samples build failed ($LASTEXITCODE)" }
 
-      - name: Build Locksmith overlay test
+      - name: Build Locksmith overlay
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
           msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false "/t:samples\HydraHook-Locksmith"
           if ($LASTEXITCODE -ne 0) { throw "Locksmith overlay build failed ($LASTEXITCODE)" }
+          $version = (Get-Item -LiteralPath 'bin/x64/HydraHook-Locksmith.dll').VersionInfo
+          if ($version.FileVersion -ne $env:BUILD_VERSION -or $version.ProductVersion -ne $env:BUILD_VERSION) {
+            throw "Locksmith version mismatch. Expected $env:BUILD_VERSION, got $($version.FileVersion) and $($version.ProductVersion)."
+          }
 
       - name: Upload Locksmith overlay test
         if: matrix.platform == 'x64'
@@ -341,6 +346,7 @@ jobs:
             'HydraHook-DirectXTK.dll',
             'Arial.spritefont'
           )
+          if ($arch -eq 'x64') { $names += 'HydraHook-Locksmith.dll' }
           foreach ($name in $names) {
             $from = Join-Path $source $name
             if (-not (Test-Path -LiteralPath $from)) { throw "Missing build output $from" }
@@ -488,8 +494,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           . .\.github\scripts\Assert-ReleaseArchitecture.ps1
-          Assert-ReleaseArchitecture -Path artifacts\x86 -Architecture x86
-          Assert-ReleaseArchitecture -Path artifacts\x64 -Architecture x64
+          . .\.github\scripts\Get-ReleaseBuildVersion.ps1
+          $version = Get-ReleaseBuildVersion -Ref $env:GITHUB_REF
+          Assert-ReleaseArchitecture -Path artifacts\x86 -Architecture x86 -BuildVersion $version
+          Assert-ReleaseArchitecture -Path artifacts\x64 -Architecture x64 -BuildVersion $version
 
       - name: Assert binaries are unsigned
         shell: pwsh
@@ -550,11 +558,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           . .\.github\scripts\Assert-ReleaseArchitecture.ps1
+          . .\.github\scripts\Get-ReleaseBuildVersion.ps1
+          $version = Get-ReleaseBuildVersion -Ref $env:GITHUB_REF
           $staging = Join-Path $env:RUNNER_TEMP 'release-verify'
           foreach ($arch in @('x86', 'x64')) {
             Expand-Archive -LiteralPath "release\HydraHook-$arch.zip" `
               -DestinationPath (Join-Path $staging $arch) -Force
-            Assert-ReleaseArchitecture -Path (Join-Path $staging $arch) -Architecture $arch -RequireSigned
+            Assert-ReleaseArchitecture -Path (Join-Path $staging $arch) -Architecture $arch -BuildVersion $version -RequireSigned
           }
 
       - name: Upload release archives

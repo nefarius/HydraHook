@@ -101,7 +101,7 @@ A `vX.Y.Z` tag (for example `v4.2.0`) builds, tests, signs, and publishes a stab
 
 ### Pre-built binaries
 
-Signed x86 and x64 archives are published on [GitHub Releases](https://github.com/nefarius/HydraHook/releases/latest). Each archive contains `HydraHook.dll` and the sample host DLLs. Inject them with [Injector](https://github.com/nefarius/Injector) or [HydraHookManager](https://github.com/nefarius/HydraHookManager).
+Signed x86 and x64 archives are published on [GitHub Releases](https://github.com/nefarius/HydraHook/releases/latest). Each archive contains `HydraHook.dll` and the sample host DLLs. The x64 archive also contains the signed `HydraHook-Locksmith.dll` for Gothic 1 Remake. Inject them with [Injector](https://github.com/nefarius/Injector) or [HydraHookManager](https://github.com/nefarius/HydraHookManager).
 
 ## How to use
 
