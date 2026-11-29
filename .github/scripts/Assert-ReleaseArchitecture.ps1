@@ -131,8 +131,8 @@ function Assert-ReleaseArchitecture
             throw "$($file.FullName) is a $actual image but sits in the $Architecture payload."
         }
 
-        if ($BuildVersion -and ($file.VersionInfo.FileVersion -ne $BuildVersion
-            -or $file.VersionInfo.ProductVersion -ne $BuildVersion)) {
+        if ($BuildVersion -and ($file.VersionInfo.FileVersion -ne $BuildVersion -or
+            $file.VersionInfo.ProductVersion -ne $BuildVersion)) {
             throw "$($file.FullName) has versions $($file.VersionInfo.FileVersion) and $($file.VersionInfo.ProductVersion). Expected $BuildVersion."
         }
 
