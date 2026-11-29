@@ -38,7 +38,7 @@ namespace locksmith
 	struct LearningView
 	{
 		std::optional<Hint> hint{};
-		std::size_t plateCount = vision::MaxPlates;
+		std::size_t plateCount = 0;
 		std::size_t learned = 0;
 		bool settling = false;
 		std::optional<State> expectedMove{};

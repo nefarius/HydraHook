@@ -291,7 +291,8 @@ namespace
 					if (guidance)
 					{
 						if (const auto hint = guidance->Observe(reading, stop))
-							view = locksmith::LearningView{.hint = hint, .expectedMove = guidance->ExpectedMove(reading.positions)};
+							view = locksmith::LearningView{.hint = hint, .plateCount = reading.positions.size(),
+								.expectedMove = guidance->ExpectedMove(reading.positions)};
 					}
 					else
 					{

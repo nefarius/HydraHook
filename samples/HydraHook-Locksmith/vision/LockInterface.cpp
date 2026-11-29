@@ -36,18 +36,22 @@ namespace locksmith::vision
 			PlateTrack{138.8, 198.4, 20.65, 12.30, .15, .18}
 		};
 
-		// Five plates are centered between the corresponding six-plate tracks.
-		constexpr auto FiveTracks = [] {
-			std::array<PlateTrack, 5> tracks{};
-			for (std::size_t i = 0; i < tracks.size(); ++i)
-			{
-				const auto& a = SixTracks[i];
-				const auto& b = SixTracks[i + 1];
-				tracks[i] = {(a.x + b.x) / 2, (a.y + b.y) / 2, (a.stepX + b.stepX) / 2,
-					(a.stepY + b.stepY) / 2, (a.curveX + b.curveX) / 2, (a.curveY + b.curveY) / 2};
-			}
+		constexpr PlateTrack Interpolate(const PlateTrack& a, const PlateTrack& b, double t)
+		{
+			return {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t), std::lerp(a.stepX, b.stepX, t),
+				std::lerp(a.stepY, b.stepY, t), std::lerp(a.curveX, b.curveX, t), std::lerp(a.curveY, b.curveY, t)};
+		}
+
+		// Seven plates share the five inner tracks and add one track at each end.
+		constexpr auto SevenTracks = [] {
+			std::array<PlateTrack, MaxPlates> tracks{};
+			tracks.front() = Interpolate(SixTracks[0], SixTracks[1], -.5);
+			for (std::size_t i = 0; i + 1 < SixTracks.size(); ++i)
+				tracks[i + 1] = Interpolate(SixTracks[i], SixTracks[i + 1], .5);
+			tracks.back() = Interpolate(SixTracks[4], SixTracks[5], 1.5);
 			return tracks;
 		}();
+		constexpr auto FiveTracks = std::span(SevenTracks).subspan<1, MinPlates>();
 
 		Point Project(const PlateTrack& track, double offset)
 		{
@@ -104,6 +108,11 @@ namespace locksmith::vision
 			double score;
 			double gap;
 		};
+
+		bool Matches(const PlateReading& plate)
+		{
+			return plate.score >= MinGeometryScore && plate.gap >= MinScoreGap;
+		}
 
 		PlateReading ReadPlate(const RgbFrame& frame, const PlateTrack& track)
 		{
@@ -180,7 +189,7 @@ namespace locksmith::vision
 			return std::nullopt;
 		}
 
-		Reading ReadLayout(const RgbFrame& frame, std::span<const PlateTrack> tracks)
+		Reading ReadLayout(const RgbFrame& frame, std::span<const PlateTrack> tracks, bool* outerMatch = nullptr)
 		{
 			State positions;
 			positions.reserve(tracks.size());
@@ -189,8 +198,12 @@ namespace locksmith::vision
 			for (const auto& track : tracks)
 			{
 				const auto plate = ReadPlate(frame, track);
-				if (plate.score >= MinGeometryScore && plate.gap >= MinScoreGap)
+				if (Matches(plate))
+				{
 					++matched;
+					if (outerMatch && (&track == &tracks.front() || &track == &tracks.back()))
+						*outerMatch = true;
+				}
 				confidence = std::min(confidence, std::clamp(plate.score / (3 * MaxHoleScore), 0.0, 1.0));
 				positions.push_back(plate.position);
 			}
@@ -205,6 +218,8 @@ namespace locksmith::vision
 
 	Point PinCenter(std::size_t plateCount, std::size_t plate)
 	{
+		if (plateCount == SevenTracks.size() && plate < plateCount)
+			return Project(SevenTracks[plate], 0);
 		if (plateCount == FiveTracks.size() && plate < plateCount)
 			return Project(FiveTracks[plate], 0);
 		if (plateCount == SixTracks.size() && plate < plateCount)
@@ -219,11 +234,23 @@ namespace locksmith::vision
 			return {Status::UnsupportedFrame, {}, 0, {}, {}};
 
 		auto six = ReadLayout(frame, SixTracks);
+		bool outerMatch = false;
+		auto seven = ReadLayout(frame, SevenTracks, &outerMatch);
+		if (seven.status == Status::Recognized)
+		{
+			if (six.status == Status::Recognized)
+				return {Status::Ambiguous, PlateRegion, std::max(six.confidence, seven.confidence), {}, {}};
+			return seven;
+		}
 		auto five = ReadLayout(frame, FiveTracks);
+		if (five.status == Status::Recognized && outerMatch)
+			return {Status::Ambiguous, PlateRegion, five.confidence, {}, {}};
 		if (six.status == Status::Recognized && five.status == Status::Recognized)
 			return {Status::Ambiguous, PlateRegion, std::max(six.confidence, five.confidence), {}, {}};
 		if (five.status == Status::Recognized || (six.status == Status::NoMatch && five.status == Status::Ambiguous))
 			return five;
+		if (six.status == Status::NoMatch && seven.status == Status::Ambiguous)
+			return seven;
 		return six;
 	}
 }

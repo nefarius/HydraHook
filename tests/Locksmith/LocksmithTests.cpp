@@ -161,6 +161,24 @@ namespace
 		const auto five = ReadLock(frame);
 		Check(five.status == Status::Recognized && five.positions == State{1, -2, -2, -3, 3} && five.selected == 0,
 			"the centered five-plate layout recovers positions and selection");
+
+		std::ranges::fill(pixels, 150);
+		for (const auto& row : fivePlateHoles)
+			for (const auto point : row)
+				paint(point, 4, {16, 16, 16});
+		for (const auto point : {Point{185, 38}, Point{204, 47}, Point{223, 57}, Point{242, 67},
+			Point{262, 78}, Point{282, 88}})
+			paint(point, 4, {16, 16, 16});
+		Check(ReadLock(frame).status == Status::Ambiguous, "one outer plate suppresses a false five-plate reading");
+		for (const auto point : {Point{144, 220}, Point{165, 233}, Point{187, 247}, Point{209, 261},
+			Point{231, 275}, Point{254, 290}})
+			paint(point, 4, {16, 16, 16});
+		for (const auto point : {Point{133, 211}, Point{154, 224}, Point{175, 237}, Point{197, 251},
+			Point{219, 265}, Point{242, 280}})
+			paint(point, 1, {135, 150, 174});
+		const auto seven = ReadLock(frame);
+		Check(seven.status == Status::Recognized && seven.positions == State{3, 1, -2, -2, -3, 3, -3} && seven.selected == 6,
+			"the seven-plate layout recovers the outer plates and the highlighted bottom plate");
 	}
 
 	void TestGuidance()
@@ -252,6 +270,18 @@ namespace
 		(void)sample();
 		const auto fiveLearned = sample();
 		Check(fiveLearned && fiveLearned->learned == 1, "the learner records effects on a five-plate lock");
+
+		reading.positions = {0, 0, 0, 0, 0, 0, -2};
+		reading.selected = 6;
+		(void)sample();
+		const auto seven = sample();
+		Check(seven && seven->plateCount == 7 && seven->learned == 0, "the seven-plate lock starts with a clean model");
+		learner.Key('A', time + 1ms);
+		++reading.positions.back();
+		(void)sample();
+		const auto sevenLearned = sample();
+		Check(sevenLearned && sevenLearned->learned == 1 && sevenLearned->hint == Hint{6, 6, 'A', 1},
+			"the learner solves using an observed effect on plate seven");
 	}
 
 	void TestAutoRun()

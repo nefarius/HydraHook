@@ -209,7 +209,7 @@ namespace locksmith
 			Reset();
 		const auto plateCount = reading.positions.size();
 		if (reading.status != vision::Status::Recognized || !reading.selected || *reading.selected >= plateCount ||
-			(plateCount != 5 && plateCount != vision::MaxPlates) ||
+			plateCount < vision::MinPlates || plateCount > vision::MaxPlates ||
 			!std::ranges::all_of(reading.positions, [](Position p) { return p >= -3 && p <= 3; }))
 		{
 			previous_.reset();
