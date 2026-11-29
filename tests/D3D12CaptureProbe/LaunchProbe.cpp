@@ -51,7 +51,9 @@ int wmain(int argc, wchar_t** argv)
 	}
 
 	std::printf("Game process ID: %lu\n", process.dwProcessId);
+	std::fflush(stdout);
 	CloseHandle(process.hThread);
+	WaitForSingleObject(process.hProcess, INFINITE);
 	CloseHandle(process.hProcess);
 	return 0;
 }
