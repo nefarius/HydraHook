@@ -56,4 +56,4 @@ The [chest fixture](../../tests/Locksmith/fixtures/recorded-six-plate-chest.txt)
 
 ## Difficulty-4 chest
 
-The [difficulty-4 fixture](../../tests/Locksmith/fixtures/recorded-difficulty-four-chest.txt) records the opening positions `0 2 3 3 -3 1` and both measured directions for each plate. The player confirmed the last probe restored the opening positions. The solver found and replayed a 19-move solution from that state. Its first move is A on plate 1.
+The [difficulty-4 fixture](../../tests/Locksmith/fixtures/recorded-difficulty-four-chest.txt) records the opening positions `0 2 3 3 -3 1` and both measured directions for each plate. The solver replayed a 19-move solution from that state. In the successful VM attempt, the player followed the overlay from A on plate 1 to the final D on plate 6. The chest inventory appeared and the overlay cleared.
