@@ -4,9 +4,9 @@
 
 Alkimia confirmed that patch 1.0.1 (CL168781) added a difficulty indicator shown before attempting a lock. Record the build number with each experiment so later UI changes can be distinguished from detector failures. [Alkimia's patch notes](https://store.steampowered.com/news/posts/?enddate=1781265730&feed=steam_community_announcements)
 
-The community references are leads for experiments. They provide neither a controlled recording for the target build nor a visual encoding for all the links. No movement rule has been experimentally confirmed for Locksmith yet. [Community lock database](https://gothic1remake.th.gl/de/lockpicking) · [Steam community guide](https://steamcommunity.com/sharedfiles/filedetails/?id=3769188936)
+The community references provide leads for experiments across locks, training tiers, and builds. [Community lock database](https://gothic1remake.th.gl/de/lockpicking) · [Steam community guide](https://steamcommunity.com/sharedfiles/filedetails/?id=3769188936)
 
-| Question | Reported behavior | Experiment |
+| Question | Reported behavior | Broader experiment |
 |---|---|---|
 | Plate counts by difficulty | The database lists locks with four to seven rows. A verified mapping from the displayed difficulty to row count is unavailable. | Capture the difficulty prompt and initial interface for each available rating. Include two locks per rating where possible. |
 | Positions, selection, and actions | The guide reports seven positions per plate, a highlighted selection, and horizontal steps. | Capture selection-only changes, then both travel limits and an interior step. Confirm which displayed rows can be selected. |
@@ -17,4 +17,27 @@ The community references are leads for experiments. They provide neither a contr
 | Initial state | The database publishes chest-specific solutions. Repeatability at a fixed proficiency and build remains unverified. | Compare initial positions and single-action responses after cancel/reopen, reset, and reloading the same checkpoint manually. |
 | Animation and visibility | The difficulty indicator is confirmed. Selection appearance, link visibility, and the duration of partial transitions remain to be characterized. | Record continuously through opening, selection, individual moves, completion, and cancellation. Compare separate stable stills against intermediate frames. |
 
-The first target is one reproducible difficulty-3 or difficulty-4 lock on an unmodified game build. If the game does not expose all movement effects in a single frame, a screenshot alone cannot identify the full state. Test whether ordinary manual moves reveal enough effects without trying a potentially blocked move on the player's behalf. Guidance requires sufficient evidence for every action admitted by the solver.
+## Observations from the six-plate door recording
+
+The 1920×1080, 60 fps, BT.709 recording shows the German keyboard UI and three lit difficulty icons out of four at 9 seconds. The game build, door location, training level, and UI scale are unknown. Plates are numbered from top to bottom throughout this project.
+
+- The same six pins stay in fixed screen locations as their plates slide diagonally. Each moving plate has a row of seven holes. The position is the index of the occupied hole within that row relative to the center. A positive change means the pin occupies a hole farther along the row toward screen-right while the plate itself moves toward screen-left.
+- At 9 seconds the bottom plate is highlighted in a cool blue-violet color. At 12.75 seconds the third plate is highlighted and the positions are unchanged. The opening positions are `1 1 3 1 0 -2`.
+- A centered pin visibly rises and shows a red cap. The recording does not reach the all-centered state or show a successful unlock, so the exact completion sequence is still unknown. The lab uses all-centered as the fixture goal, consistent with the community reports above.
+- Near 62.5 seconds both the first and sixth pins are at the negative boundary. The pick count falls from 22 to 21 by 65 seconds and the positions persist. The count falls again, from 21 to 20, near 94.5 seconds while the positions persist. These observations establish persistence for both breakages in this session. The exact triggering inputs, linked-only boundary behavior, and effects of different training tiers remain unverified.
+- The calibrated hole positions are enough to read the pin indices in settled frames. The recording supplies no verified static indicator for link direction or adjacency. The action table below comes from before/after movement rather than a single screenshot.
+
+### Measured action effects
+
+The signed offsets are changes in pin index, in top-to-bottom order. Both directions are present for all six plates. The reverse pairs in this recording negate one another.
+
+| Plate | Offsets for increased pin index | Increasing move, seconds | Decreasing move, seconds |
+|---|---|---|---|
+| 1 | `+1 0 0 0 0 +1` | 36.25 → 36.75 | 56.50 → 57.25 |
+| 2 | `+1 +1 0 0 0 0` | 81.25 → 81.75 | 38.25 → 38.75 |
+| 3 | `+1 0 +1 -1 -1 0` | 41.25 → 42.00 | 17.25 → 18.00 |
+| 4 | `0 -1 0 +1 0 +1` | 87.00 → 88.00 | 20.25 → 21.50 |
+| 5 | `0 0 0 0 +1 0` | 34.25 → 34.75 | 24.25 → 24.75 |
+| 6 | `0 0 0 +1 -1 +1` | 29.25 → 30.25 | 91.00 → 91.75 |
+
+Moving plate 2 moves plate 1 while leaving plate 6 in place. Moving plate 1 directly moves plate 6. This is evidence of a directed, non-transitive effect for this door. The [recorded puzzle input](../../tests/Locksmith/fixtures/recorded-six-plate-door.txt) supplies exactly these offsets. It models a boundary crossing as an atomic rejection, which is consistent with the references but still needs a controlled linked-only boundary test. The independent fixture replay reaches the proposed all-centered goal in 21 moves. Verification inside the game is still pending.

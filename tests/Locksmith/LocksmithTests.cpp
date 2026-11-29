@@ -1,4 +1,5 @@
 #include "../../samples/HydraHook-Locksmith/solver/PuzzleSolver.h"
+#include "../../samples/HydraHook-Locksmith/vision/LockInterface.h"
 
 #include <array>
 #include <cstdlib>
@@ -84,6 +85,63 @@ namespace
 		Check(Solve({{{0, 1}}, {1}, {}}, {0}).status == SolveStatus::Unsolvable,
 			"valid puzzle with no actions can be unsolvable");
 	}
+	void TestImageRecognition()
+	{
+		using namespace locksmith::vision;
+		constexpr std::size_t pitch = CalibratedWidth * 3u + 16;
+		std::vector<std::uint8_t> pixels(pitch * CalibratedHeight, 150);
+		const RgbFrame frame{CalibratedWidth, CalibratedHeight, pitch, pixels};
+		Check(ReadSixPlateDoor(frame).status == Status::NoMatch, "blank frame never exposes a puzzle");
+		Check(ReadSixPlateDoor({CalibratedWidth, CalibratedHeight, pitch, {}}).status == Status::UnsupportedFrame,
+			"a truncated RGB view is rejected");
+
+		// Painted hole centers for a synthetic frame at the calibration geometry.
+		using Point = std::array<int, 2>;
+		constexpr std::array<std::array<Point, 6>, 6> holes{{
+			{{{209, 66}, {228, 76}, {248, 86}, {268, 97}, {308, 119}, {328, 131}}},
+			{{{181, 82}, {200, 93}, {220, 103}, {240, 114}, {280, 137}, {300, 149}}},
+			{{{115, 79}, {134, 89}, {152, 100}, {171, 110}, {191, 121}, {210, 132}}},
+			{{{121, 116}, {141, 127}, {160, 138}, {180, 150}, {221, 173}, {241, 185}}},
+			{{{110, 146}, {130, 157}, {150, 169}, {191, 193}, {212, 205}, {232, 218}}},
+			{{{118, 186}, {160, 211}, {181, 224}, {202, 237}, {224, 250}, {246, 265}}}
+		}};
+		const auto paint = [&](Point point, int halfWidth, std::array<std::uint8_t, 3> rgb)
+		{
+			for (int dy = -1; dy <= 1; ++dy)
+			{
+				for (int dx = -halfWidth; dx <= halfWidth; ++dx)
+				{
+					const auto x = static_cast<std::size_t>(1330 + point[0] + dx);
+					const auto y = static_cast<std::size_t>(245 + point[1] + dy);
+					for (std::size_t channel = 0; channel < rgb.size(); ++channel)
+						pixels[y * pitch + x * 3 + channel] = rgb[channel];
+				}
+			}
+		};
+		for (std::size_t plate = 0; plate < holes.size(); ++plate)
+		{
+			for (const auto point : holes[plate])
+				paint(point, 3, {16, 16, 16});
+			if (plate == 4)
+			{
+				const auto partial = ReadSixPlateDoor(frame);
+				Check(partial.status == Status::Ambiguous && partial.positions.empty(),
+					"a partial arrangement does not publish positions");
+			}
+		}
+
+		const auto neutral = ReadSixPlateDoor(frame);
+		Check(neutral.status == Status::Recognized && neutral.positions == State{1, 1, 3, 1, 0, -2},
+			"all six synthetic positions are recovered with padded rows");
+		Check(!neutral.selected, "equal plate colors leave selection unknown");
+
+		for (const auto point : {Point{129, 190}, Point{149, 203}, Point{170, 215},
+			Point{191, 228}, Point{213, 242}, Point{235, 255}})
+			paint(point, 1, {135, 150, 174});
+		const auto selected = ReadSixPlateDoor(frame);
+		Check(selected.selected == 5, "cool plate color identifies the highlighted bottom plate");
+	}
+
 }
 
 int main()
@@ -91,5 +149,6 @@ int main()
 	TestMoveEffects();
 	TestShortestSolutionAndReplay();
 	TestLimitsAndValidation();
-	std::cout << "Locksmith solver tests passed\n";
+	TestImageRecognition();
+	std::cout << "Locksmith solver and vision tests passed\n";
 }

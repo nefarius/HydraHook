@@ -19,9 +19,9 @@ Use a bounded pool and start at 5 Hz, with disabled, one-shot and on-demand mode
 
 ## Gameplay and remaining work
 
-Gothic 1 Remake is installed on the Windows test VM. Controlled gameplay evidence is pending. See the [mechanics investigation](puzzle-mechanics.md) and [fixture workflow](fixture-collection.md).
+One 1080p difficulty-3 door recording provided six-plate geometry and both directions for each of the six measured movements. The lab reads the positions and the current highlight from the pixels. It uses local brightness contrast around the holes and the blue-violet color of the highlighted plate. The detector uses the fixed visual layout in this clip and reads no localized text. It distinguishes an absent region, partially recognized geometry during animation, and a recognized geometry with unknown selection during a pick break. See the [mechanics investigation](puzzle-mechanics.md) and [fixture workflow](fixture-collection.md).
 
-The offline milestone uses an explicit action table and synthetic fixtures. It can be tested independently of the game and provides no default Gothic topology or movement constants. After the first controlled recording, finalize the ground-truth schema, validate position and selection recognition offline, and establish how the full action table can be reconstructed from rendered frames. Then test asynchronous capture against a synthetic D3D12 host and Gothic, integrate overlay guidance and reset behavior, and measure performance at 2, 5, and 10 Hz. Live integration, robustness checks, and performance measurements are pending.
+Solving a screenshot requires explicitly supplying the action table for that door. A single frame supplies the positions and selection, and it cannot independently validate the supplied topology. The next gameplay checks are a completed attempt, a move where the selected plate has room but a linked plate is at its boundary, and an independent recording that tests calibration across locks. The capture utility, synthetic D3D12 host verification, live overlay, and measurements at 2, 5, and 10 Hz remain pending. Live guidance will need stable state detection across consecutive frames and a way to characterize or validate the lock's action table from observed movement.
 
 ## Offline verification
 
@@ -29,3 +29,9 @@ The offline milestone uses an explicit action table and synthetic fixtures. It c
 - Verified atomic linked moves, explicit same- and opposite-direction offsets, range checks, deterministic shortest-path selection, replay, cycle deduplication, cancellation, and distinct budget and unreachable outcomes.
 - The synthetic lab fixture solved and replayed in five moves after discovering 56 states. Checked malformed input, duplicate action labels, an unreachable goal, and a solved CRLF input.
 - Added the lab and solver tests to the Debug_LIB and Release_LIB solution configurations for Win32 and x64. The Release_LIB builds and fixture tests passed with MSVC on both architectures, and the existing samples built successfully. [Windows CI run](https://github.com/nefarius/HydraHook/actions/runs/46203745030)
+
+## Recorded fixture verification
+
+- The local regression matched 34 labeled frames, including 12 action deltas and four negative or ambiguous frames. It found and replayed the 21-move solution for the opening frame using the observed action table.
+- Native tests cover a blank frame, truncated buffer, partial geometry, missing selection, and padded rows. CI also checks the 21-move solution from the transcribed puzzle.
+- The current calibration covers one 1920×1080 recording. Recognition across other locks, render settings, resolutions, and locales remains untested. The lab accepts Windows image files through WIC and binary RGB PPM for portable testing.

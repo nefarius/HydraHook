@@ -52,9 +52,11 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="SolverTests.cpp" />
+    <ClCompile Include="LocksmithTests.cpp" />
     <ClCompile Include="..\..\samples\HydraHook-Locksmith\solver\PuzzleSolver.cpp" />
     <ClInclude Include="..\..\samples\HydraHook-Locksmith\solver\PuzzleSolver.h" />
+    <ClCompile Include="..\..\samples\HydraHook-Locksmith\vision\LockInterface.cpp" />
+    <ClInclude Include="..\..\samples\HydraHook-Locksmith\vision\LockInterface.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

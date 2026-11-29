@@ -1,10 +1,12 @@
 #include "../HydraHook-Locksmith/solver/PuzzleSolver.h"
+#include "ImageFile.h"
 
 #include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -96,7 +98,7 @@ namespace
 		return puzzle;
 	}
 
-	int Run(const std::filesystem::path& path)
+	int Run(const std::filesystem::path& path, const std::optional<locksmith::State>& observed = {})
 	{
 		try
 		{
@@ -104,7 +106,9 @@ namespace
 			if (!input)
 				throw std::runtime_error("could not open puzzle file");
 
-			const auto puzzle = ReadPuzzle(input);
+			auto puzzle = ReadPuzzle(input);
+			if (observed)
+				puzzle.initial = *observed;
 			const auto started = std::chrono::steady_clock::now();
 			const auto result = locksmith::Solve(puzzle.topology, puzzle.initial);
 			const auto duration = std::chrono::duration<double, std::milli>(
@@ -143,6 +147,46 @@ namespace
 		}
 		return 1;
 	}
+
+	int Inspect(const std::filesystem::path& path, const std::filesystem::path& puzzlePath = {})
+	{
+		using locksmith::vision::Status;
+		try
+		{
+			const auto image = locksmith::lab::LoadImage(path);
+			const auto reading = locksmith::vision::ReadSixPlateDoor(image.View());
+			std::cout << "Geometry confidence: " << reading.confidence << '\n';
+			if (reading.status != Status::Recognized)
+			{
+				std::cout << (reading.status == Status::Ambiguous ? "Ambiguous lock geometry\n" :
+					"No matching lock geometry\n");
+				return 5;
+			}
+
+			std::cout << "Positions:";
+			for (const auto position : reading.positions)
+				std::cout << ' ' << static_cast<int>(position);
+			std::cout << '\n';
+			if (reading.selected)
+				std::cout << "Selected plate: " << *reading.selected + 1 << '\n';
+			else
+				std::cout << "Selected plate: unknown\n";
+
+			if (puzzlePath.empty())
+				return 0;
+			if (!reading.selected)
+			{
+				std::cout << "Waiting for a highlighted plate\n";
+				return 5;
+			}
+			return Run(puzzlePath, reading.positions);
+		}
+		catch (const std::runtime_error& error)
+		{
+			std::cerr << error.what() << '\n';
+			return 1;
+		}
+	}
 }
 
 #ifdef _WIN32
@@ -151,10 +195,16 @@ int wmain(int argc, wchar_t* argv[])
 int main(int argc, char* argv[])
 #endif
 {
-	if (argc != 3 || std::filesystem::path(argv[1]) != "--puzzle")
+	if (argc == 3 && std::filesystem::path(argv[1]) == "--puzzle")
+		return Run(argv[2]);
+	if (argc >= 3 && std::filesystem::path(argv[1]) == "--image")
 	{
-		std::cerr << "Usage: HydraHook-LocksmithLab --puzzle <path>\n";
-		return 1;
+		if (argc == 3)
+			return Inspect(argv[2]);
+		if (argc == 5 && std::filesystem::path(argv[3]) == "--puzzle")
+			return Inspect(argv[2], argv[4]);
 	}
-	return Run(argv[2]);
+	std::cerr << "Usage: HydraHook-LocksmithLab --puzzle <path>\n"
+		"       HydraHook-LocksmithLab --image <path> [--puzzle <path>]\n";
+	return 1;
 }

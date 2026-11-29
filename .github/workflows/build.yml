@@ -122,14 +122,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$exe failed with exit code $LASTEXITCODE" }
           }
 
-      - name: Run Locksmith Lab fixture
+      - name: Run Locksmith Lab fixtures
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = & "bin/${{ matrix.artifact }}/HydraHook-LocksmithLab.exe" --puzzle tests/Locksmith/fixtures/linked-sliders.txt
-          $output
-          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Verified solution (5 moves)') {
-            throw 'Locksmith Lab failed to verify the expected five-move solution'
+          $lab = "bin/${{ matrix.artifact }}/HydraHook-LocksmithLab.exe"
+          $fixtures = @{
+            'linked-sliders.txt' = 5
+            'recorded-six-plate-door.txt' = 21
+          }
+          foreach ($fixture in $fixtures.Keys) {
+            $output = & $lab --puzzle "tests/Locksmith/fixtures/$fixture"
+            $output
+            if ($LASTEXITCODE -ne 0 -or $output -notcontains "Verified solution ($($fixtures[$fixture]) moves)") {
+              throw "Locksmith Lab failed to verify the expected solution for $fixture"
+            }
           }
 
       - name: Verify HydraHook.dll exports

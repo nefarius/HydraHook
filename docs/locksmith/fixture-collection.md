@@ -14,3 +14,15 @@ Extract and label a stable before/after PNG pair for each action. Keep transitio
 ## Expanding the corpus
 
 Add initial, partial, completed, transition, and negative frames across available ratings and training levels. Include different selected rows and link layouts, 1440p and 4K, alternative aspect ratios, UI scales, brightness and graphics settings, German and English, and both keyboard and controller prompts. Keep every recording of a given lock together when separating calibration from regression fixtures. Finalize the image ground-truth schema after the first annotated session establishes which fields are visible and which need multiple frames.
+
+## Verify the recorded six-plate door
+
+The repository contains the timestamps and labels, plus the action offsets measured from those frames. The MKV and its extracted frames are kept locally. The SHA-256 of the source recording is `368c874659933663330d1205da9553201cb5e2ec0224d43cb2b9fa9cfde42faf`.
+
+Run the local regression with Python 3.10 or later and FFmpeg on PATH. It extracts full-size RGB PPM frames into a temporary directory. It checks the opening scene, stabilized positions and selection, ambiguous animation frames, missing selection during pick breakage, and the opening-state solution. It also compares all twelve observed movement deltas with the recorded puzzle input.
+
+```powershell
+python tests/Locksmith/verify_recording.py bin/x64/HydraHook-LocksmithLab.exe path/to/recording.mkv
+```
+
+For additional recordings, extract stable frames by timestamp and annotate each at native size. Track fixtures for a given lock separately until a second lock can be used to test calibration generalization.

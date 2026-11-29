@@ -42,6 +42,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
+      <Optimization Condition="'$(Configuration)'=='Release'">MaxSpeed</Optimization>
       <ExceptionHandling>Sync</ExceptionHandling>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
@@ -49,10 +50,15 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <AdditionalDependencies>windowscodecs.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+      <ClCompile Include="ImageFile.cpp" />
+      <ClInclude Include="ImageFile.h" />
+      <ClCompile Include="..\HydraHook-Locksmith\vision\LockInterface.cpp" />
+      <ClInclude Include="..\HydraHook-Locksmith\vision\LockInterface.h" />
     <ClCompile Include="..\HydraHook-Locksmith\solver\PuzzleSolver.cpp" />
     <ClInclude Include="..\HydraHook-Locksmith\solver\PuzzleSolver.h" />
   </ItemGroup>
