@@ -107,8 +107,8 @@ struct OpenCVContext
 	// Frame hand-off from the render thread to the worker.
 	struct Pending
 	{
-		std::condition_variable cv;
-		std::mutex mutex;
+		std::condition_variable_any cv;
+		std::timed_mutex mutex;
 		cv::Mat d3d11Frame;
 		ComPtr<ID3D12CommandQueue> readbackRequest;
 		D3D12_RESOURCE_DESC sourceDesc{};
@@ -137,6 +137,8 @@ struct OpenCVContext
 
 	std::atomic<bool> showOverlay{ true };
 	KeyToggle overlayToggle;
+	HWND inputHookWindow = nullptr;
+	ReadbackClock::time_point nextInputHookAttempt{};
 
 	D3D11State d3d11;
 	D3D12State d3d12;
@@ -206,7 +208,8 @@ static void D3D11_ReleaseCaptureResources(OpenCVContext& ctx);
 static void D3D12_CleanupOverlayResources(OpenCVContext& ctx);
 static void D3D12_CleanupInitResources(OpenCVContext& ctx);
 static bool D3D12_WaitForGpu(OpenCVContext& ctx, DWORD timeoutMs);
-static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs);
+static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs,
+	std::chrono::milliseconds pollWait = std::chrono::milliseconds::zero());
 
 static void EvtHydraHookD3D11PrePresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags, PHYDRAHOOK_EVT_PRE_EXTENSION Extension);
 static void EvtHydraHookD3D11PreResizeBuffers(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags, PHYDRAHOOK_EVT_PRE_EXTENSION Extension);
@@ -221,6 +224,26 @@ static void Capture_GetResults(OpenCVContext& ctx, PerceptionResults& out)
 	out = ctx.results;
 }
 
+static void Capture_TryHookWindow(OpenCVContext& ctx, HWND window)
+{
+	const auto now = ReadbackClock::now();
+	if (!window || ctx.inputHookWindow == window || now < ctx.nextInputHookAttempt)
+		return;
+	if (Overlay_HookWindowProc(window))
+		ctx.inputHookWindow = window;
+	else
+		ctx.nextInputHookAttempt = now + std::chrono::milliseconds(100);
+}
+
+static bool Capture_DrainWindowHook(OpenCVContext& ctx)
+{
+	if (!Overlay_UnhookWindowProc())
+		return false;
+	ctx.inputHookWindow = nullptr;
+	ctx.nextInputHookAttempt = {};
+	return true;
+}
+
 static void WorkerThreadProc(OpenCVContext* ctx)
 {
 	using namespace std::chrono_literals;
@@ -232,7 +255,7 @@ static void WorkerThreadProc(OpenCVContext* ctx)
 		hydrahook::samples::ReadbackFrame readback;
 		std::optional<UINT64> frameGeneration;
 		{
-			std::unique_lock<std::mutex> lock(pending.mutex);
+			std::unique_lock lock(pending.mutex);
 			pending.cv.wait(lock, [&]
 			{
 				return !ctx->workerRunning || !pending.d3d11Frame.empty() ||
@@ -467,7 +490,7 @@ void Capture_PreUnhook(PHYDRAHOOK_ENGINE EngineHandle)
 
 	ctx->workerRunning = false;
 	{
-		std::lock_guard<std::mutex> lock(ctx->pending.mutex);
+		std::lock_guard lock(ctx->pending.mutex);
 		ctx->pending.d3d11Frame.release();
 	}
 	ctx->pending.cv.notify_all();
@@ -480,7 +503,7 @@ void Capture_PreUnhook(PHYDRAHOOK_ENGINE EngineHandle)
 // drained, the GPU is not idle or D3D12 resources remain.
 static bool Capture_ReleaseResourcesLocked(OpenCVContext& ctx)
 {
-	const bool windowDrained = Overlay_UnhookWindowProc();
+	const bool windowDrained = Capture_DrainWindowHook(ctx);
 	const bool gpuIdle = D3D12_WaitForGpu(ctx, 2000) && D3D12_CloseReadback(ctx, 2000);
 	if (!windowDrained || !gpuIdle)
 	{
@@ -689,10 +712,10 @@ static void EvtHydraHookD3D11PrePresent(
 		ImGui::StyleColorsDark();
 		ImGui_ImplWin32_Init(sd.OutputWindow);
 		ImGui_ImplDX11_Init(pDevice, pContext);
-		Overlay_HookWindowProc(sd.OutputWindow);
 		d.imguiInitialized = true;
 		HydraHookEngineLogInfo("HydraHook-OpenCV: ImGui D3D11 initialized");
 	}
+	Capture_TryHookWindow(ctx, sd.OutputWindow);
 
 	if (d.captureWidth != width || d.captureHeight != height)
 	{
@@ -748,7 +771,7 @@ static void EvtHydraHookD3D11PrePresent(
 				}
 				pContext->Unmap(d.staging[prevIdx], 0);
 				{
-					std::lock_guard<std::mutex> lock(ctx.pending.mutex);
+					std::lock_guard lock(ctx.pending.mutex);
 					ctx.pending.d3d11Frame = frame;
 				}
 				ctx.pending.cv.notify_one();
@@ -851,13 +874,15 @@ static void D3D12_CleanupOverlayResources(OpenCVContext& ctx)
 	}
 }
 
-static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs)
+static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs, std::chrono::milliseconds pollWait)
 {
 	auto& pending = ctx.pending;
 	std::unique_lock lock(pending.mutex, std::defer_lock);
 	if (timeoutMs == 0)
 	{
-		if (!lock.try_lock())
+		const bool acquired = pollWait == std::chrono::milliseconds::zero()
+			? lock.try_lock() : lock.try_lock_for(pollWait);
+		if (!acquired)
 			return false;
 	}
 	else
@@ -1034,7 +1059,7 @@ static void EvtHydraHookD3D12PrePresent(
 			return;
 		if (d.rebuildAfterResize || d.chain != pSwapChain)
 		{
-			if (d.imguiInitialized && !Overlay_UnhookWindowProc())
+			if (d.imguiInitialized && !Capture_DrainWindowHook(ctx))
 				return;
 			D3D12_CleanupInitResources(ctx);
 		}
@@ -1167,10 +1192,10 @@ static void EvtHydraHookD3D12PrePresent(
 			HydraHookEngineLogError("HydraHook-OpenCV: ImGui_ImplDX12_Init failed");
 			return;
 		}
-		Overlay_HookWindowProc(sd.OutputWindow);
 		d.imguiInitialized = true;
 		HydraHookEngineLogInfo("HydraHook-OpenCV: ImGui D3D12 initialized");
 	}
+	Capture_TryHookWindow(ctx, sd.OutputWindow);
 #endif
 
 	if (!D3D12_WaitForGpu(ctx, 0) || FAILED(d.pDevice->GetDeviceRemovedReason()))
@@ -1259,7 +1284,9 @@ static void EvtHydraHookD3D12PreResizeBuffers(
 	if (!gate.allow || ctx.d3d12.chain != pSwapChain)
 		return;
 
-	if (!D3D12_WaitForGpu(ctx, 0) || !D3D12_CloseReadback(ctx, 0))
+	// Give a CPU poll a short chance to release the session lock. GPU work
+	// still uses a zero-timeout check and can defer the host resize.
+	if (!D3D12_WaitForGpu(ctx, 0) || !D3D12_CloseReadback(ctx, 0, std::chrono::milliseconds(5)))
 	{
 		ctx.d3d12.resizeDeferred = true;
 		HydraHookEngineDeferD3D12Resize(Extension);

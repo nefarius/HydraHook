@@ -41,11 +41,11 @@ static LRESULT OverlayMessageHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
 	return ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
 }
 
-void Overlay_HookWindowProc(HWND hWnd)
+bool Overlay_HookWindowProc(HWND hWnd)
 {
 	auto& hook = WindowProcHook::Instance();
 	hook.SetMessageHandler(OverlayMessageHandler);
-	hook.Hook(hWnd);
+	return hook.Hook(hWnd);
 }
 
 bool Overlay_UnhookWindowProc(void)
