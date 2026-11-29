@@ -27,6 +27,8 @@ The [overlay preview](../../samples/HydraHook-Locksmith/) samples the back buffe
 
 Without a profile file, the overlay records the effect of one foreground A or D tap at a time. It uses the same plate selection before and after the tap, skips a blocked probe at that position, and can suggest repositioning with observed moves. Solution hints use only effects measured on the current lock. This mode assumes the calibrated `-3` to `3` plate range and a goal of six centered pins.
 
+On the Gothic VM, the existing injector swapped the profiled overlay for the learner in the same game process. On a different difficulty-4 door, the learner measured 11 of 12 effects and then offered a 21-move solution. The log recorded every remaining count from 21 to 1, including a sequence alternating between plates 2 and 3. The final D tap on plate 6 opened the door and cleared the overlay. [Windows build](https://github.com/nefarius/HydraHook/actions/runs/46220991037)
+
 ## Offline verification
 
 - Built the standard-library solver tests and lab with GCC in C++23 mode and strict conversion warnings.
