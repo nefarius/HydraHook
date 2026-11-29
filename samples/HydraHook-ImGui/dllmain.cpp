@@ -47,7 +47,6 @@ SOFTWARE.
 #include <imgui_impl_dx10.h>
 #include <imgui_impl_dx11.h>
 #ifdef _WIN64
-#include "../../src/HydraHook/Game/Game.h"
 #include <dxgi1_4.h>
 #include <imgui_impl_dx12.h>
 #endif
@@ -1126,7 +1125,7 @@ void EvtHydraHookD3D12Present(
 	auto& d = ctx.d3d12;
 
 	ComPtr<ID3D12CommandQueue> currentQueue;
-	currentQueue.Attach(GetD3D12CommandQueueForSwapChain(pSwapChain, true));
+	currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(pSwapChain));
 
 	// Retry if there is no verified queue yet, such as before an observed swap-chain creation.
 	const bool initialized = ctx.d3d12InitGuard.EnsureInitialized([&]() -> bool

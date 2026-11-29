@@ -220,6 +220,31 @@ HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetD3D12CommandQueue(
     _In_ IDXGISwapChain* pSwapChain
 );
 
+/**
+ * @brief Returns the verified direct queue for the current D3D12 back buffer.
+ *
+ * Uses the exact creation or uniform resize association, or the current-buffer
+ * lookup on supported DXGI builds. Call in pre-present before submitting work.
+ * @param[in] pSwapChain The swap chain being presented.
+ * @return The queue with AddRef, or NULL when no exact association is available.
+ *         Caller must Release.
+ */
+HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetVerifiedD3D12CommandQueue(
+    _In_ IDXGISwapChain* pSwapChain
+);
+
+/**
+ * @brief Defers the active D3D12 ResizeBuffers or ResizeBuffers1 call.
+ *
+ * A deferred call returns DXGI_ERROR_WAS_STILL_DRAWING to the host and does not
+ * invoke the post-resize callback. The host can retry once outstanding GPU work drains.
+ * @param[in] Extension Extension from the active D3D12 pre-resize callback.
+ * @return TRUE if deferred, or FALSE outside that callback or on another thread.
+ */
+HYDRAHOOK_API BOOL HydraHookEngineDeferD3D12Resize(
+    _In_ PHYDRAHOOK_EVT_PRE_EXTENSION Extension
+);
+
 #ifdef __cplusplus
 }
 #endif

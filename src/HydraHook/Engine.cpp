@@ -164,11 +164,11 @@ bool HydraHookPinWorkerModule()
 HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreate(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
                                                     PHYDRAHOOK_ENGINE* Engine)
 {
-	return HydraHookEngineCreateInternal(HostInstance, EngineConfig, Engine, true);
+	return HydraHookEngineCreateEx(HostInstance, EngineConfig, Engine, TRUE);
 }
 
-HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
-                                            PHYDRAHOOK_ENGINE* Engine, bool monitorThreadQuit)
+HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(HMODULE HostInstance, PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
+                                                     PHYDRAHOOK_ENGINE* Engine, BOOL MonitorThreadQuit)
 {
 	if (!EngineConfig)
 	{
@@ -202,7 +202,7 @@ HYDRAHOOK_ERROR HydraHookEngineCreateInternal(HMODULE HostInstance, PHYDRAHOOK_E
 	engine->DllModule = hMod;
 	HookActivityTracker::reset();
 	CopyMemory(&engine->EngineConfig, EngineConfig, sizeof(HYDRAHOOK_ENGINE_CONFIG));
-	engine->MonitorThreadQuit = monitorThreadQuit;
+	engine->MonitorThreadQuit = MonitorThreadQuit != FALSE;
 
 	//
 	// Set up logging: disabled config uses a null sink. Otherwise try the process
@@ -890,6 +890,20 @@ HYDRAHOOK_API VOID HydraHookEngineSetD3D12EventCallbacks(PHYDRAHOOK_ENGINE Engin
 HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetD3D12CommandQueue(IDXGISwapChain* pSwapChain)
 {
 	return GetD3D12CommandQueueForSwapChain(pSwapChain);
+}
+
+HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetVerifiedD3D12CommandQueue(IDXGISwapChain* pSwapChain)
+{
+	return GetD3D12CommandQueueForSwapChain(pSwapChain, true);
+}
+
+HYDRAHOOK_API BOOL HydraHookEngineDeferD3D12Resize(PHYDRAHOOK_EVT_PRE_EXTENSION Extension)
+{
+	auto* resize = D3D12ResizeCallbackScope::Current;
+	if (!resize || resize != Extension)
+		return FALSE;
+	resize->Deferred = true;
+	return TRUE;
 }
 
 #endif

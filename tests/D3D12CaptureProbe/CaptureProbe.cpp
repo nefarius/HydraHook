@@ -3,7 +3,6 @@
 
 #include <HydraHook/Engine/HydraHookCore.h>
 #include <HydraHook/Engine/HydraHookDirect3D12.h>
-#include "Game/Game.h"
 #include "../../samples/common/RgbReadback.h"
 
 #include <wrl/client.h>
@@ -185,7 +184,7 @@ namespace
 			ComPtr<ID3D12CommandQueue> presentQueue;
 			// Accept the swap chain's queue or an exact association from the engine.
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&presentQueue))))
-				presentQueue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+				presentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 			if (!presentQueue)
 			{
 				if (!probe->missingQueueLogged)
@@ -204,7 +203,7 @@ namespace
 		{
 			ComPtr<ID3D12CommandQueue> currentQueue;
 			if (FAILED(chain->GetDevice(IID_PPV_ARGS(&currentQueue))))
-				currentQueue.Attach(GetD3D12CommandQueueForSwapChain(chain, true));
+				currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 			if (currentQueue.Get() != probe->queue.Get())
 				return;
 			const HRESULT status = probe->capture.TryCapture();
@@ -226,7 +225,7 @@ namespace
 		probe->drainingResize = !CloseCapture(*probe, 1500ms);
 		if (probe->drainingResize)
 		{
-			DeferD3D12Resize(extension);
+			HydraHookEngineDeferD3D12Resize(extension);
 			HydraHookEngineLogInfo("Capture probe deferred resize while GPU work drains");
 		}
 	}
@@ -317,7 +316,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 		config.EvtHydraHookGameHooked = GameHooked;
 		config.EvtHydraHookGamePreUnhook = PreUnhook;
 		config.EvtHydraHookGamePostUnhook = PostUnhook;
-		(void)HydraHookEngineCreateInternal(instance, &config, nullptr, false);
+		(void)HydraHookEngineCreateEx(instance, &config, nullptr, FALSE);
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 	{

@@ -1238,10 +1238,13 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 						                                 HYDRAHOOK_EVT_PRE_EXTENSION_INIT(
 							                                 &pre, engine, engine->CustomContext);
 
-						                                 INVOKE_D3D12_CALLBACK(
-							                                 engine, EvtHydraHookD3D12PreResizeBuffers, chain,
-							                                 BufferCount, Width, Height, NewFormat, SwapChainFlags,
-							                                 &pre);
+						                                 {
+						                                     D3D12ResizeCallbackScope callback(pre);
+						                                     INVOKE_D3D12_CALLBACK(
+						                                         engine, EvtHydraHookD3D12PreResizeBuffers, chain,
+						                                         BufferCount, Width, Height, NewFormat, SwapChainFlags,
+						                                         &pre);
+						                                 }
 
 						                                 if (pre.Deferred)
 						                                     return DXGI_ERROR_WAS_STILL_DRAWING;
@@ -1522,10 +1525,13 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 						                                  HYDRAHOOK_EVT_PRE_EXTENSION_INIT(
 							                                  &pre, engine, engine->CustomContext);
 
-						                                  INVOKE_D3D12_CALLBACK(
-							                                  engine, EvtHydraHookD3D12PreResizeBuffers, chain,
-							                                  BufferCount, Width, Height, NewFormat, SwapChainFlags,
-							                                  &pre);
+						                                  {
+						                                      D3D12ResizeCallbackScope callback(pre);
+						                                      INVOKE_D3D12_CALLBACK(
+						                                          engine, EvtHydraHookD3D12PreResizeBuffers, chain,
+						                                          BufferCount, Width, Height, NewFormat, SwapChainFlags,
+						                                          &pre);
+						                                  }
 
 						                                  if (pre.Deferred)
 						                                      return DXGI_ERROR_WAS_STILL_DRAWING;

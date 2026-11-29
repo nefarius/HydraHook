@@ -1613,7 +1613,7 @@ namespace
         config.Logging.IsEnabled = FALSE;
         const HMODULE self = GetModuleHandleW(nullptr);
         PHYDRAHOOK_ENGINE engine = nullptr;
-        Check(HydraHookEngineCreateInternal(self, &config, &engine, false) == HYDRAHOOK_ERROR_NONE,
+        Check(HydraHookEngineCreateEx(self, &config, &engine, FALSE) == HYDRAHOOK_ERROR_NONE,
               "engine starts with thread quit monitoring disabled", __FILE__, __LINE__);
         if (!engine)
             return;
@@ -1784,8 +1784,17 @@ static void TestD3D12ResizeQueues()
     D3D12ResizePreExtension pre{};
     HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&pre, nullptr, nullptr);
     Check(!pre.Deferred, "D3D12 resize proceeds by default", __FILE__, __LINE__);
-    DeferD3D12Resize(&pre);
-    Check(pre.Deferred, "static host can defer a D3D12 resize", __FILE__, __LINE__);
+    Check(!HydraHookEngineDeferD3D12Resize(&pre) && !pre.Deferred,
+        "defer rejects an inactive extension", __FILE__, __LINE__);
+    {
+        D3D12ResizeCallbackScope callback(pre);
+        HYDRAHOOK_EVT_PRE_EXTENSION other{};
+        Check(!HydraHookEngineDeferD3D12Resize(&other) && !pre.Deferred,
+            "defer rejects extensions from other callbacks", __FILE__, __LINE__);
+        Check(HydraHookEngineDeferD3D12Resize(&pre) && pre.Deferred,
+            "public API defers the active D3D12 resize", __FILE__, __LINE__);
+    }
+    Check(!HydraHookEngineDeferD3D12Resize(&pre), "defer rejects expired callbacks", __FILE__, __LINE__);
     Check(!GetUniformD3D12PresentQueue(0, nullptr), "missing queue list has no exact association", __FILE__, __LINE__);
 
     using Microsoft::WRL::ComPtr;
@@ -1845,7 +1854,7 @@ static void TestD3D12ResizeQueues()
             expectedPrivateGetter = nt->FileHeader.TimeDateStamp == 0xa95b76fb;
         }
 #endif
-        resolved.Attach(GetD3D12CommandQueueForSwapChain(chain.Get(), true));
+        resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
         Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
             "strict late lookup only resolves the supported DXGI binary", __FILE__, __LINE__);
         resolved.Attach(HydraHookEngineGetD3D12CommandQueue(chain.Get()));
@@ -1862,7 +1871,7 @@ static void TestD3D12ResizeQueues()
             Check(resized, "reassign both buffers to the second queue", __FILE__, __LINE__);
             if (resized)
             {
-                resolved.Attach(GetD3D12CommandQueueForSwapChain(chain.Get(), true));
+                resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
                 Check(resolved.Get() == second.Get(), "late lookup reflects queue reassignment", __FILE__, __LINE__);
             }
         }
@@ -1874,7 +1883,7 @@ static void TestD3D12ResizeQueues()
 int main()
 {
     TestInitHelpers();
-    Check(GetD3D12CommandQueueForSwapChain(nullptr, true) == nullptr,
+    Check(HydraHookEngineGetVerifiedD3D12CommandQueue(nullptr) == nullptr,
           "strict D3D12 queue lookup rejects a missing swap chain", __FILE__, __LINE__);
     TestD3D12ResizeQueues();
     TestEngineHandles();

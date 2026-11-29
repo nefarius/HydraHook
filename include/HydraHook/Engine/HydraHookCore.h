@@ -331,6 +331,25 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
     );
 
     /**
+     * @brief Creates the engine with explicit PostQuitMessage monitoring.
+     *
+     * Use FALSE when a host thread can quit while the render process continues.
+     * ExitProcess and explicit unload still trigger shutdown.
+     *
+     * @param[in] HostInstance HMODULE of the injecting DLL.
+     * @param[in] EngineConfig Configuration and event callbacks.
+     * @param[out] Engine Optional engine handle on success.
+     * @param[in] MonitorThreadQuit TRUE enables the PostQuitMessage shutdown hook.
+     * @return The same status codes as HydraHookEngineCreate.
+     */
+    HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineCreateEx(
+        _In_ HMODULE HostInstance,
+        _In_ PHYDRAHOOK_ENGINE_CONFIG EngineConfig,
+        _Out_opt_ PHYDRAHOOK_ENGINE* Engine,
+        _In_ BOOL MonitorThreadQuit
+    );
+
+    /**
      * @brief Destroys the engine and frees all resources.
      *
      * Unhooks the render pipeline and invokes shutdown callbacks. Call from DllMain()
