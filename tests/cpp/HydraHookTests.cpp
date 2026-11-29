@@ -1948,12 +1948,12 @@ static void TestD3D12ResizeQueues()
         auto reader = [&]()
         {
             SrwSharedLock shared(&lock);
-            started.fetch_add(1);
             const int now = inside.fetch_add(1) + 1;
             int prev = maxInside.load();
             while (prev < now && !maxInside.compare_exchange_weak(prev, now))
             {
             }
+            started.fetch_add(1);
             while (started.load() < 2)
                 SwitchToThread();
             Sleep(10);

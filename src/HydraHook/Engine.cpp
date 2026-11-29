@@ -961,6 +961,8 @@ void HydraHookLoggingEnableAsync()
 {
 	if (!g_hostLoggingEnabled.load(std::memory_order_acquire))
 		return;
+
+	SrwExclusiveLock lock(&g_hostLoggerLock);
 	if (g_asyncLoggingActive.load(std::memory_order_acquire))
 		return;
 
@@ -989,43 +991,50 @@ void HydraHookLoggingEnableAsync()
 		if (wasDefault)
 		{
 			spdlog::set_default_logger(asyncLogger);
-			RememberInstalledDefaultLogger(asyncLogger);
+			g_installedDefaultLogger = asyncLogger;
 		}
 
-		{
-			SrwExclusiveLock lock(&g_hostLoggerLock);
-			g_syncLogger = sync;
-			g_logThreadPool = std::move(pool);
-			g_hostLogger.reset();
-		}
+		g_syncLogger = sync;
+		g_logThreadPool = std::move(pool);
+		g_hostLogger.reset();
 		g_asyncLoggingActive.store(true, std::memory_order_release);
 	}
 	catch (const std::exception&)
 	{
+		try
+		{
+			if (!spdlog::get("HYDRAHOOK"))
+				spdlog::register_logger(sync);
+		}
+		catch (const std::exception&)
+		{
+		}
 	}
 }
 
 void HydraHookLoggingDisableAsync()
 {
-	if (!g_asyncLoggingActive.exchange(false, std::memory_order_acq_rel))
-		return;
-
-	auto asyncLogger = spdlog::get("HYDRAHOOK");
-	if (asyncLogger)
-		asyncLogger->flush();
-
+	std::shared_ptr<spdlog::logger> asyncLogger;
 	std::shared_ptr<spdlog::logger> sync;
 	std::shared_ptr<spdlog::details::thread_pool> pool;
 	{
 		SrwExclusiveLock lock(&g_hostLoggerLock);
+		if (!g_asyncLoggingActive.load(std::memory_order_acquire))
+			return;
+		asyncLogger = spdlog::get("HYDRAHOOK");
 		sync = g_syncLogger;
 		g_syncLogger.reset();
 		pool = std::move(g_logThreadPool);
 		g_hostLogger.reset();
+		g_asyncLoggingActive.store(false, std::memory_order_release);
 	}
+
+	if (asyncLogger)
+		asyncLogger->flush();
 
 	if (sync)
 	{
+		SrwExclusiveLock lock(&g_hostLoggerLock);
 		const bool wasDefault = asyncLogger && spdlog::default_logger() == asyncLogger;
 		spdlog::drop("HYDRAHOOK");
 		try
@@ -1034,7 +1043,7 @@ void HydraHookLoggingDisableAsync()
 			if (wasDefault)
 			{
 				spdlog::set_default_logger(sync);
-				RememberInstalledDefaultLogger(sync);
+				g_installedDefaultLogger = sync;
 			}
 		}
 		catch (const std::exception&)
@@ -1043,6 +1052,15 @@ void HydraHookLoggingDisableAsync()
 	}
 
 	pool.reset();
+}
+
+std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel)
+{
+	SrwSharedLock lock(&g_hostLoggerLock);
+	auto base = spdlog::get("HYDRAHOOK");
+	if (!base)
+		return nullptr;
+	return channel ? base->clone(channel) : base;
 }
 
 /**

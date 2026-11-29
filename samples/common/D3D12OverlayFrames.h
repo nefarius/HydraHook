@@ -135,14 +135,25 @@ namespace hydrahook::samples
 				return RetireCompleted();
 			if (timeout.count() <= 0)
 				return RetireCompleted();
-			if (!fence_ || !fenceEvent_)
-				return false;
+		if (!fence_ || !fenceEvent_)
+			return false;
+		const auto deadline = std::chrono::steady_clock::now() + timeout;
+		for (;;)
+		{
 			if (FAILED(fence_->SetEventOnCompletion(submitted_, fenceEvent_)))
 				return RetireCompleted();
-			const DWORD ms = timeout.count() > MAXDWORD ? INFINITE : static_cast<DWORD>(timeout.count());
+			if (RetireCompleted())
+				return true;
+			const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+				deadline - std::chrono::steady_clock::now());
+			if (remaining.count() <= 0)
+				return RetireCompleted();
+			const DWORD ms = remaining.count() > MAXDWORD ? INFINITE : static_cast<DWORD>(remaining.count());
 			WaitForSingleObject(fenceEvent_, ms);
-			return RetireCompleted();
+			if (RetireCompleted())
+				return true;
 		}
+	}
 
 	private:
 		struct Slot

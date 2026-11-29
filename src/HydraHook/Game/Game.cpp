@@ -347,8 +347,9 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		break;
 	}
 
-	auto logger = spdlog::get("HYDRAHOOK")->clone(logChannel);
-	logger->info(logMessage);
+	auto logger = HydraHookCloneRegisteredLogger(logChannel);
+	if (logger)
+		logger->info(logMessage);
 
 	if (origin == ShutdownOrigin::ExitProcessHook)
 	{
@@ -386,7 +387,7 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	}
 
 	const auto ret = SetEvent(engine->EngineCancellationEvent);
-	if (!ret)
+	if (!ret && logger)
 	{
 		logger->error("SetEvent failed: {}", GetLastError());
 	}
@@ -401,29 +402,35 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	switch (result)
 	{
 	case WAIT_ABANDONED:
-		logger->error("Unknown state, host process might crash");
+		if (logger)
+			logger->error("Unknown state, host process might crash");
 		break;
 	case WAIT_OBJECT_0:
-		logger->info("Thread shutdown complete");
+		if (logger)
+			logger->info("Thread shutdown complete");
 		break;
 	case WAIT_TIMEOUT:
 		if (origin == ShutdownOrigin::ManualUnhook)
 		{
 			// Never terminate on a manual unhook: the caller keeps the engine and can retry
-			logger->error("Thread hasn't finished clean-up within expected time, unhook incomplete");
+			if (logger)
+				logger->error("Thread hasn't finished clean-up within expected time, unhook incomplete");
 		}
 		else if (origin == ShutdownOrigin::FreeLibraryHook)
 		{
-			logger->error("Thread hasn't finished clean-up within expected time, unload incomplete");
+			if (logger)
+				logger->error("Thread hasn't finished clean-up within expected time, unload incomplete");
 		}
 		else if (origin != ShutdownOrigin::DllMainProcessDetach)
 		{
 			TerminateThread(engine->EngineThread, 0);
-			logger->error("Thread hasn't finished clean-up within expected time, terminating");
+			if (logger)
+				logger->error("Thread hasn't finished clean-up within expected time, terminating");
 		}
 		break;
 	case WAIT_FAILED:
-		logger->error("Unknown error, host process might crash");
+		if (logger)
+			logger->error("Unknown error, host process might crash");
 		break;
 	default:
 		if (origin != ShutdownOrigin::DllMainProcessDetach && origin != ShutdownOrigin::ManualUnhook
@@ -431,7 +438,8 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		{
 			TerminateThread(engine->EngineThread, 0);
 		}
-		logger->error("Unexpected return value");
+		if (logger)
+			logger->error("Unexpected return value");
 		break;
 	}
 }
@@ -2005,6 +2013,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	{
 		logger->info("All in-flight hook callbacks drained");
 		engine->DrainIncomplete.store(false, std::memory_order_release);
+		ClearChannelLoggers();
 
 		ZeroMemory(&engine->EventsD3D9, sizeof(engine->EventsD3D9));
 		ZeroMemory(&engine->EventsD3D10, sizeof(engine->EventsD3D10));
@@ -2048,7 +2057,6 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	                    static_cast<std::uint32_t>(engine->GameVersion.load(std::memory_order_acquire)),
 	                    ipcFlags);
 
-	ClearChannelLoggers();
 	HydraHookLoggingDisableAsync();
 
 	if (engine->FreeLibraryHookActive.load(std::memory_order_acquire)

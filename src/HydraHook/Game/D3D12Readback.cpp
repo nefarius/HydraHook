@@ -19,7 +19,6 @@
 #include <mutex>
 #include <new>
 #include <utility>
-#include <vector>
 
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
@@ -51,19 +50,22 @@ namespace
 	};
 
 	SRWLOCK g_pixelPoolLock = SRWLOCK_INIT;
-	std::vector<PooledBuffer> g_pixelPool;
+	std::array<PooledBuffer, kMaxPooledBuffers> g_pixelPool{};
+	std::size_t g_pixelPoolSize = 0;
 	std::atomic<int> g_activeSessions{0};
 
 	BYTE* AcquirePixelBuffer(std::size_t bytes)
 	{
 		{
 			SrwExclusiveLock lock(&g_pixelPoolLock);
-			for (auto it = g_pixelPool.begin(); it != g_pixelPool.end(); ++it)
+			for (std::size_t i = 0; i < g_pixelPoolSize; ++i)
 			{
-				if (it->capacity >= bytes)
+				if (g_pixelPool[i].capacity >= bytes)
 				{
-					BYTE* pixels = it->data.release();
-					g_pixelPool.erase(it);
+					BYTE* pixels = g_pixelPool[i].data.release();
+					g_pixelPool[i] = std::move(g_pixelPool[g_pixelPoolSize - 1]);
+					g_pixelPool[g_pixelPoolSize - 1] = {};
+					--g_pixelPoolSize;
 					return pixels;
 				}
 			}
@@ -71,31 +73,35 @@ namespace
 		return new (std::nothrow) BYTE[bytes];
 	}
 
-	void ReleasePixelBuffer(BYTE* pixels, std::size_t capacity)
+	void ReleasePixelBuffer(const BYTE* pixels, std::size_t capacity)
 	{
-		if (!pixels)
+		auto* mutablePixels = const_cast<BYTE*>(pixels);
+		if (!mutablePixels)
 			return;
 		if (g_activeSessions.load(std::memory_order_relaxed) <= 0)
 		{
-			delete[] pixels;
+			delete[] mutablePixels;
 			return;
 		}
 
 		SrwExclusiveLock lock(&g_pixelPoolLock);
-		if (g_activeSessions.load(std::memory_order_relaxed) <= 0 || g_pixelPool.size() >= kMaxPooledBuffers)
+		if (g_activeSessions.load(std::memory_order_relaxed) <= 0 || g_pixelPoolSize >= kMaxPooledBuffers)
 		{
 			lock.unlock();
-			delete[] pixels;
+			delete[] mutablePixels;
 			return;
 		}
-		g_pixelPool.push_back({std::unique_ptr<BYTE[]>(pixels), capacity});
+		g_pixelPool[g_pixelPoolSize++] = {std::unique_ptr<BYTE[]>(mutablePixels), capacity};
 	}
 
 	void ClearPixelPoolIfIdle()
 	{
 		SrwExclusiveLock lock(&g_pixelPoolLock);
 		if (g_activeSessions.load(std::memory_order_relaxed) == 0)
-			g_pixelPool.clear();
+		{
+			g_pixelPool = {};
+			g_pixelPoolSize = 0;
+		}
 	}
 }
 
@@ -563,6 +569,8 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTryReadLatest(PHYDRAHOOK_D3D12_READB
 	const D3D12_RANGE noWrites{};
 	newest->readback->Unmap(0, &noWrites);
 
+	const auto id = newest->id;
+	const auto timestampQpc = newest->timestampQpc;
 	{
 		std::lock_guard relock(state.mutex);
 		newest->fenceValue = 0;
@@ -571,7 +579,7 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTryReadLatest(PHYDRAHOOK_D3D12_READB
 	state.readers.fetch_sub(1, std::memory_order_release);
 
 	*Frame = {footprint.Width, footprint.Height, state.rowBytes, footprint.Format,
-		newest->id, newest->timestampQpc, pixels};
+		id, timestampQpc, pixels};
 	return S_OK;
 }
 
@@ -582,7 +590,7 @@ HYDRAHOOK_API void HydraHookD3D12ReadbackReleaseFrame(HYDRAHOOK_D3D12_READBACK_F
 	if (Frame->Pixels)
 	{
 		const std::size_t bytes = static_cast<std::size_t>(Frame->RowPitch) * Frame->Height;
-		ReleasePixelBuffer(const_cast<BYTE*>(Frame->Pixels), bytes);
+		ReleasePixelBuffer(Frame->Pixels, bytes);
 	}
 	*Frame = {};
 }
