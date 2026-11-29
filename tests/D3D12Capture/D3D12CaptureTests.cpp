@@ -307,9 +307,11 @@ namespace
 		}
 		std::atomic<int> reads{0};
 		std::atomic<int> submits{0};
+		std::atomic<bool> stop{false};
 		std::jthread reader([&]
 		{
-			for (int i = 0; i < 40; ++i)
+			const auto deadline = Clock::now() + 10s;
+			while (!stop.load(std::memory_order_relaxed) && Clock::now() < deadline)
 			{
 				HYDRAHOOK_D3D12_READBACK_FRAME frame{};
 				if (HydraHookD3D12ReadbackTryReadLatest(capture, &frame) == S_OK)
@@ -317,7 +319,8 @@ namespace
 					reads.fetch_add(1);
 					HydraHookD3D12ReadbackReleaseFrame(&frame);
 				}
-				std::this_thread::yield();
+				else
+					std::this_thread::yield();
 			}
 		});
 		for (int i = 0; i < 40; ++i)
@@ -327,11 +330,13 @@ namespace
 				submits.fetch_add(1);
 			host.FinishGpuWork();
 		}
+		stop.store(true, std::memory_order_relaxed);
 		reader.join();
 		Check(submits.load() > 0, "TrySubmit succeeds while a consumer copies");
 		Check(reads.load() > 0, "TryReadLatest copies while Present submits");
 		HYDRAHOOK_D3D12_READBACK_FRAME surviving{};
-		Check(HydraHookD3D12ReadbackTryReadLatest(capture, &surviving) == S_OK || surviving.Pixels == nullptr,
+		const HRESULT survivingHr = HydraHookD3D12ReadbackTryReadLatest(capture, &surviving);
+		Check((survivingHr == S_OK && surviving.Pixels) || (survivingHr == S_FALSE && !surviving.Pixels),
 			"final poll after concurrent work");
 		Require(HydraHookD3D12ReadbackDestroy(&capture, 2000), "destroy after concurrent submit and read");
 		if (surviving.Pixels)
