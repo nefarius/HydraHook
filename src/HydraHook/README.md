@@ -114,7 +114,7 @@ flowchart TB
 
 `HydraHookD3D12ReadbackCreateRegion` limits a session to a source rectangle and returns tightly packed pixels for that rectangle. Submission still takes the full back buffer and its verified queue. See [Present-path performance](https://github.com/nefarius/HydraHook/blob/master/docs/performance.md) for the measured Gothic baseline and other hot paths.
 
-The optional [D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12Readback.h) binds an opaque session to a buffer description and a direct queue. It retains submitted buffers until their GPU copies complete and does not own a swap chain. Pre-present submits without waiting; completed ring slots can be reclaimed on the next submit. `TryReadLatest` copies off the session mutex into a recycled CPU pixel buffer. A worker polls and owns each CPU frame until release, including after `HydraHookD3D12ReadbackDestroy`. Teardown waits on a Win32 fence event, then drains any in-flight CPU copy, before releasing swap-chain resources.
+The optional [D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12Readback.h) binds an opaque session to a buffer description and a direct queue. It retains submitted buffers until their GPU copies complete and does not own a swap chain. Pre-present submits without waiting; older completed ring slots can be reclaimed on the next submit, while the newest completed frame stays available for `TryReadLatest`. `TryReadLatest` copies off the session mutex into a recycled CPU pixel buffer. A worker polls and owns each CPU frame until release, including after `HydraHookD3D12ReadbackDestroy`. Teardown waits on a Win32 fence event, then drains any in-flight CPU copy, before releasing swap-chain resources.
 
 ### Hook Template
 

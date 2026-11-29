@@ -357,12 +357,24 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackTrySubmit(PHYDRAHOOK_D3D12_READBACK 
 
 	ComPtr<ID3D12Resource> retired[3];
 	std::size_t retiredCount = 0;
+	_HYDRAHOOK_D3D12_READBACK::Slot* newestCompleted = nullptr;
 	for (auto& slot : state.slots)
 	{
-		if (slot.state == _HYDRAHOOK_D3D12_READBACK::SlotState::InFlight && slot.fenceValue != 0
-			&& slot.fenceValue <= completed)
+		if (slot.state != _HYDRAHOOK_D3D12_READBACK::SlotState::InFlight || slot.fenceValue == 0
+			|| slot.fenceValue > completed)
+			continue;
+		retired[retiredCount++] = std::move(slot.source);
+		if (!newestCompleted || slot.fenceValue > newestCompleted->fenceValue)
 		{
-			retired[retiredCount++] = std::move(slot.source);
+			if (newestCompleted)
+			{
+				newestCompleted->fenceValue = 0;
+				newestCompleted->state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
+			}
+			newestCompleted = &slot;
+		}
+		else
+		{
 			slot.fenceValue = 0;
 			slot.state = _HYDRAHOOK_D3D12_READBACK::SlotState::Free;
 		}

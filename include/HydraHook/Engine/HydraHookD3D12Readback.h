@@ -74,9 +74,10 @@ HYDRAHOOK_API HRESULT HydraHookD3D12ReadbackCreateRegion(
  *
  * Call before drawing overlays, with the buffer in PRESENT state. Supply the
  * actual current buffer's queue, for example from the verified queue accessor.
- * Source must match the session description and device. The session takes a
- * reference for submitted copies until the GPU completes and the worker polls.
- * It does not retain a swap chain.
+ * Source must match the session description and device. The session retains each
+ * submitted buffer until its GPU copy completes. Older completed ring slots may
+ * be reused on the next submit; the newest completed frame stays readable until
+ * the worker polls. It does not retain a swap chain.
  * S_FALSE means the queue differs or the readback is busy. The caller controls
  * capture cadence. Do not call for DXGI_PRESENT_TEST.
  */

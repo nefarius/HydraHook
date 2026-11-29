@@ -263,6 +263,8 @@ namespace
 		Require(host.swapChain->Present(0, 0), "present the composited frame");
 		host.FinishGpuWork();
 
+		const auto reclaimGate = host.MakeFence();
+		Require(host.queue->Wait(reclaimGate.Get(), 1), "hold GPU queue during reclaim submit");
 		Check(Submit(host, capture, host.queue.Get()) == S_OK,
 			"completed slots are reclaimed without a consumer");
 		HYDRAHOOK_D3D12_READBACK_FRAME beforeOverlay{};
@@ -274,6 +276,7 @@ namespace
 		worker.join();
 		Check(beforeOverlay.Id == 3, "newest completed frame is kept while the reclaimed slot is still in flight");
 		CheckPattern(beforeOverlay, 71, 39, DXGI_FORMAT_R8G8B8A8_UNORM);
+		Require(reclaimGate->Signal(1), "release GPU after reading the kept frame");
 
 		const auto nextDraw = host.Draw(false);
 		Check(Submit(host, capture, host.queue.Get()) == S_OK, "submissions resume after the consumer frees slots");
