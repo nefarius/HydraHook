@@ -2,6 +2,7 @@
 
 #include "../solver/PuzzleSolver.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -44,6 +45,9 @@ namespace locksmith::vision
 		Recognized
 	};
 
+	using PickCounter = std::array<std::uint32_t, 20>;
+	bool PickCounterChanged(const PickCounter& before, const PickCounter& after);
+
 	struct Reading
 	{
 		Status status;
@@ -52,6 +56,7 @@ namespace locksmith::vision
 		double confidence = 0;
 		State positions;
 		std::optional<std::size_t> selected;
+		std::optional<PickCounter> pickCounter{};
 	};
 
 	// Calibrated for five- through seven-plate locks at native 1920x1080. Plate order is top to bottom.

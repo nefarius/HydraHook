@@ -287,10 +287,23 @@ namespace
 					}
 					const auto rgb = ToRgb8(frame);
 					const auto reading = locksmith::vision::ReadLock({frame.width, frame.height, frame.width * 3, rgb});
+					std::optional<locksmith::PickBreak> broken;
+					bool replacingPick = false;
+					{
+						std::lock_guard lock(gate);
+						if (generation == s->generation && !s->failed)
+						{
+							broken = s->automatic.ObservePick(reading, frame.timestamp);
+							replacingPick = s->automatic.ReplacingPick();
+							if (broken)
+								HydraHookEngineLogInfo("Locksmith detected a pick break on plate %zu, %c; %s",
+									broken->plate + 1, broken->key, replacingPick ? "waiting for a replacement" : "auto recovery limit reached");
+						}
+					}
 					std::optional<locksmith::LearningView> view;
 					if (guidance)
 					{
-						if (const auto hint = guidance->Observe(reading, stop))
+						if (const auto hint = guidance->Observe(reading, stop, replacingPick))
 							view = locksmith::LearningView{.hint = hint, .plateCount = reading.positions.size(),
 								.expectedMove = guidance->ExpectedMove(reading.positions)};
 					}
@@ -298,7 +311,9 @@ namespace
 					{
 						for (std::size_t i = 0; i < eventCount; ++i)
 							learner.Key(events[i].key, events[i].time);
-						view = learner.Observe(reading, frame.timestamp, stop);
+						if (broken)
+							learner.PickBroke(*broken);
+						view = learner.Observe(reading, frame.timestamp, stop, replacingPick);
 					}
 					std::lock_guard lock(gate);
 					if (generation == s->generation && !s->failed)

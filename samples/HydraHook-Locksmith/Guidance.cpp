@@ -36,12 +36,12 @@ namespace locksmith
 		return moves_.empty() ? std::nullopt : ApplyMove(profile_.topology, positions, moves_.front());
 	}
 
-	std::optional<Hint> Guidance::Observe(const vision::Reading& reading, std::stop_token stop)
+	std::optional<Hint> Guidance::Observe(const vision::Reading& reading, std::stop_token stop, bool replacingPick)
 	{
 		if (reading.status != vision::Status::Recognized)
 		{
 			previous_.clear();
-			if (reading.status == vision::Status::NoMatch && ++missing_ >= 4)
+			if (reading.status == vision::Status::NoMatch && !replacingPick && ++missing_ >= 4)
 				Reset();
 			return {};
 		}
@@ -106,6 +106,19 @@ namespace locksmith
 			probe_.reset();
 		stable_.reset();
 		previous_.reset();
+	}
+
+	void Learner::PickBroke(const PickBreak& move)
+	{
+		probe_.reset();
+		previous_.reset();
+		stable_.reset();
+		const auto id = move.plate * 2 + (move.key == 'D');
+		if (id < actions_.size() && move.positions.size() == plateCount_ && !actions_[id])
+		{
+			blocked_[id].insert(move.positions);
+			plannedFrom_.clear();
+		}
 	}
 
 	void Learner::ObserveEffect(const Sample& after, Time time)
@@ -203,9 +216,9 @@ namespace locksmith
 		}
 	}
 
-	std::optional<LearningView> Learner::Observe(const vision::Reading& reading, Time time, std::stop_token stop)
+	std::optional<LearningView> Learner::Observe(const vision::Reading& reading, Time time, std::stop_token stop, bool replacingPick)
 	{
-		if (reading.status == vision::Status::NoMatch && ++missing_ >= 4)
+		if (reading.status == vision::Status::NoMatch && !replacingPick && ++missing_ >= 4)
 			Reset();
 		const auto plateCount = reading.positions.size();
 		if (reading.status != vision::Status::Recognized || !reading.selected || *reading.selected >= plateCount ||
@@ -262,8 +275,33 @@ namespace locksmith
 	void AutoRun::Expire(Time now)
 	{
 		using namespace std::chrono_literals;
-		if (pending_ && now - pending_->sent > 1800ms)
+		if (pending_ && now - pending_->sent > (replacingPick_ ? 6s : 1800ms))
 			Stop();
+	}
+
+	std::optional<PickBreak> AutoRun::ObservePick(const vision::Reading& reading, Time captured)
+	{
+		if (!active_ || !pending_ || captured <= pending_->sent || !pending_->counter || !reading.pickCounter ||
+			(pending_->key != 'A' && pending_->key != 'D') || breakConfirmed_)
+			return {};
+		if (reading.status != vision::Status::Recognized || !reading.selected)
+			replacingPick_ = true;
+		if (!vision::PickCounterChanged(*pending_->counter, *reading.pickCounter))
+		{
+			replacementCounter_.reset();
+			return {};
+		}
+		replacingPick_ = true;
+		if (!replacementCounter_ || vision::PickCounterChanged(*replacementCounter_, *reading.pickCounter))
+		{
+			replacementCounter_ = reading.pickCounter;
+			return {};
+		}
+		breakConfirmed_ = true;
+		lastBreak_ = PickBreak{pending_->before, pending_->selected, pending_->key};
+		if (++breaks_ >= 3)
+			Stop();
+		return lastBreak_;
 	}
 
 	std::optional<char> AutoRun::Step(const vision::Reading& reading, const std::optional<LearningView>& view,
@@ -298,29 +336,45 @@ namespace locksmith
 			const auto& p = *pending_;
 			if (captured <= p.sent)
 				return {};
-			const bool unchanged = reading.positions == p.before && *reading.selected == p.selected;
-			if (unchanged && (p.expected || captured - p.sent < 650ms ||
-				(view->hint && view->hint->plate == p.selected && view->hint->key == p.key)))
-				return {};
-
-			const auto wantedPlate = p.key == 'W' ? p.selected - 1 : p.key == 'S' ? p.selected + 1 : p.selected;
-			bool confirmed = *reading.selected == wantedPlate && reading.positions.size() == p.before.size();
-			if (confirmed && p.expected)
-				confirmed = reading.positions == *p.expected;
-			else if (confirmed && !unchanged)
+			if (breakConfirmed_)
 			{
-				for (std::size_t i = 0; i < p.before.size(); ++i)
+				if (reading.positions.size() != p.before.size() || !reading.pickCounter ||
+					vision::PickCounterChanged(*replacementCounter_, *reading.pickCounter))
+					return {};
+			}
+			else
+			{
+				if (replacementCounter_)
+					return {};
+				const bool unchanged = reading.positions == p.before && *reading.selected == p.selected;
+				if (unchanged && (p.expected || captured - p.sent < 650ms ||
+					(view->hint && view->hint->plate == p.selected && view->hint->key == p.key)))
+					return {};
+
+				const auto wantedPlate = p.key == 'W' ? p.selected - 1 : p.key == 'S' ? p.selected + 1 : p.selected;
+				bool confirmed = *reading.selected == wantedPlate && reading.positions.size() == p.before.size();
+				if (confirmed && p.expected)
+					confirmed = reading.positions == *p.expected;
+				else if (confirmed && !unchanged)
 				{
-					const int delta = reading.positions[i] - p.before[i];
-					confirmed &= i == p.selected ? delta == (p.key == 'A' ? 1 : -1) : delta >= -1 && delta <= 1;
+					for (std::size_t i = 0; i < p.before.size(); ++i)
+					{
+						const int delta = reading.positions[i] - p.before[i];
+						confirmed &= i == p.selected ? delta == (p.key == 'A' ? 1 : -1) : delta >= -1 && delta <= 1;
+					}
+				}
+				if (!confirmed)
+				{
+					if (replacingPick_)
+						return {};
+					Stop();
+					return {};
 				}
 			}
-			if (!confirmed)
-			{
-				Stop();
-				return {};
-			}
 			pending_.reset();
+			replacementCounter_.reset();
+			replacingPick_ = false;
+			breakConfirmed_ = false;
 		}
 		if (!view->hint || inputs_ >= 160)
 		{
@@ -343,7 +397,13 @@ namespace locksmith
 			key = hint.plate < *reading.selected ? 'W' : 'S';
 			expected = reading.positions;
 		}
-		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now};
+		if (lastBreak_ && lastBreak_->plate == *reading.selected && lastBreak_->key == key &&
+			lastBreak_->positions == reading.positions)
+		{
+			Stop();
+			return {};
+		}
+		pending_ = Pending{reading.positions, std::move(expected), *reading.selected, key, now, reading.pickCounter};
 		previousSelected_.reset();
 		lockMissing_ = false;
 		++inputs_;

@@ -333,6 +333,57 @@ namespace
 		Check(!sample() && !run.Active(), "the lock closing after the final move ends auto mode without a timeout");
 	}
 
+	void TestAutoPickRecovery()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		AutoRun run;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		reading.pickCounter = vision::PickCounter{0xffu};
+		(void)learner.Observe(reading, time += 200ms);
+		(void)learner.Observe(reading, time += 200ms);
+		learner.Key('A', time + 1ms);
+		reading.positions = {-1, 1, 0, 0, 0, 0};
+		(void)learner.Observe(reading, time += 200ms);
+		const auto learned = learner.Observe(reading, time += 200ms);
+		Check(learned && learned->learned == 1, "the pre-break model includes a move effect");
+
+		reading.selected = 4;
+		(void)learner.Observe(reading, time += 200ms);
+		(void)learner.Observe(reading, time += 200ms);
+		run.Start();
+		auto probe = *learned;
+		probe.hint = Hint{4, 4, 'D', 0};
+		probe.expectedMove.reset();
+		Check(run.Step(reading, probe, time, time + 1ms, true) == 'D', "auto sends the probe that breaks the pick");
+		learner.Key('D', time + 1ms);
+
+		const auto sample = [&] {
+			time += 200ms;
+			const auto broken = run.ObservePick(reading, time);
+			if (broken)
+				learner.PickBroke(*broken);
+			const auto view = learner.Observe(reading, time, {}, run.ReplacingPick());
+			return run.Step(reading, view, time, time + 1ms, true);
+		};
+		reading.selected.reset();
+		(void)sample();
+		reading.pickCounter = vision::PickCounter{0xff00u};
+		Check(!sample() && run.ReplacingPick(), "the changed badge pauses further taps");
+		Check(!sample(), "the confirmed break waits for the replacement");
+		const auto pins = reading.positions;
+		reading.status = vision::Status::NoMatch;
+		reading.positions.clear();
+		for (int i = 0; i < 15; ++i)
+			Check(!sample() && run.Active(), "the model survives the pick replacement animation");
+		reading.status = vision::Status::Recognized;
+		reading.positions = pins;
+		reading.selected = 5;
+		Check(!sample() && sample() == 'W', "the replacement resumes from the reset selection");
+		Check(run.Active() && !run.ReplacingPick(), "the runner returns to auto mode with the learned route");
+	}
+
 }
 
 int main()
@@ -344,5 +395,6 @@ int main()
 	TestGuidance();
 	TestLearning();
 	TestAutoRun();
+	TestAutoPickRecovery();
 	std::cout << "Locksmith solver and vision tests passed\n";
 }

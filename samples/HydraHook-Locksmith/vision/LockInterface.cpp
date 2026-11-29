@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -214,6 +215,38 @@ namespace locksmith::vision
 			const auto selected = FindSelected(frame, tracks, positions);
 			return {Status::Recognized, PlateRegion, confidence, std::move(positions), selected};
 		}
+
+		std::optional<PickCounter> ReadPickCounter(const RgbFrame& frame)
+		{
+			// The counter uses a fixed peach badge and dark digits below the pick icon.
+			const auto pixelAt = [&](int x, int y) {
+				return frame.pixels.data() + static_cast<std::size_t>(y) * frame.rowPitch + static_cast<std::size_t>(x) * 3;
+			};
+			int background = 0;
+			for (const int y : {810, 833})
+			{
+				for (const int x : {1558, 1581})
+				{
+					const auto* pixel = pixelAt(x, y);
+					if (pixel[0] < 120 || pixel[0] - pixel[1] < 10 || pixel[1] - pixel[2] < 4)
+						return {};
+					background += pixel[1];
+				}
+			}
+			const int threshold = background / 8;
+			PickCounter result{};
+			int ink = 0;
+			for (std::size_t y = 0; y < result.size(); ++y)
+			{
+				for (int x = 0; x < 22; ++x)
+					if (pixelAt(1559 + x, 812 + static_cast<int>(y))[1] < threshold)
+						result[y] |= 1u << x;
+				ink += std::popcount(result[y]);
+			}
+			if (ink < 12 || ink > 220)
+				return {};
+			return result;
+		}
 	}
 
 	Point PinCenter(std::size_t plateCount, std::size_t plate)
@@ -227,12 +260,16 @@ namespace locksmith::vision
 		return {};
 	}
 
-	Reading ReadLock(const RgbFrame& frame)
+	bool PickCounterChanged(const PickCounter& before, const PickCounter& after)
 	{
-		if (frame.width != CalibratedWidth || frame.height != CalibratedHeight || frame.rowPitch < CalibratedWidth * 3 ||
-			frame.rowPitch > frame.pixels.size() / CalibratedHeight)
-			return {Status::UnsupportedFrame, {}, 0, {}, {}};
+		int difference = 0;
+		for (std::size_t i = 0; i < before.size(); ++i)
+			difference += std::popcount(before[i] ^ after[i]);
+		return difference >= 8;
+	}
 
+	static Reading ReadGeometry(const RgbFrame& frame)
+	{
 		auto six = ReadLayout(frame, SixTracks);
 		bool outerMatch = false;
 		auto seven = ReadLayout(frame, SevenTracks, &outerMatch);
@@ -252,5 +289,15 @@ namespace locksmith::vision
 		if (six.status == Status::NoMatch && seven.status == Status::Ambiguous)
 			return seven;
 		return six;
+	}
+
+	Reading ReadLock(const RgbFrame& frame)
+	{
+		if (frame.width != CalibratedWidth || frame.height != CalibratedHeight || frame.rowPitch < CalibratedWidth * 3 ||
+			frame.rowPitch > frame.pixels.size() / CalibratedHeight)
+			return {Status::UnsupportedFrame, {}, 0, {}, {}};
+		auto reading = ReadGeometry(frame);
+		reading.pickCounter = ReadPickCounter(frame);
+		return reading;
 	}
 }

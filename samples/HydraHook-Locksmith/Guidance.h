@@ -18,11 +18,18 @@ namespace locksmith
 		bool operator==(const Hint&) const = default;
 	};
 
+	struct PickBreak
+	{
+		State positions;
+		std::size_t plate;
+		char key;
+	};
+
 	class Guidance
 	{
 	public:
 		explicit Guidance(Puzzle profile);
-		std::optional<Hint> Observe(const vision::Reading& reading, std::stop_token stop = {});
+		std::optional<Hint> Observe(const vision::Reading& reading, std::stop_token stop = {}, bool replacingPick = false);
 		std::optional<State> ExpectedMove(const State& positions) const;
 		void Reset();
 
@@ -53,6 +60,8 @@ namespace locksmith
 		void Start();
 		void Stop() { active_ = false; }
 		bool Active() const { return active_; }
+		bool ReplacingPick() const { return active_ && replacingPick_; }
+		std::optional<PickBreak> ObservePick(const vision::Reading& reading, Time captured);
 		void Expire(Time now);
 		std::optional<char> Step(const vision::Reading& reading, const std::optional<LearningView>& view,
 			Time captured, Time now, bool canSend);
@@ -65,13 +74,19 @@ namespace locksmith
 			std::size_t selected;
 			char key;
 			Time sent;
+			std::optional<vision::PickCounter> counter;
 		};
 		std::optional<Pending> pending_;
+		std::optional<vision::PickCounter> replacementCounter_;
+		std::optional<PickBreak> lastBreak_;
 		State previousPositions_;
 		std::optional<std::size_t> previousSelected_;
 		bool lockMissing_ = false;
 		unsigned inputs_ = 0;
+		unsigned breaks_ = 0;
 		bool active_ = false;
+		bool replacingPick_ = false;
+		bool breakConfirmed_ = false;
 	};
 
 	class Learner
@@ -79,7 +94,8 @@ namespace locksmith
 	public:
 		using Time = std::chrono::steady_clock::time_point;
 		void Key(char key, Time time);
-		std::optional<LearningView> Observe(const vision::Reading& reading, Time time, std::stop_token stop = {});
+		void PickBroke(const PickBreak& move);
+		std::optional<LearningView> Observe(const vision::Reading& reading, Time time, std::stop_token stop = {}, bool replacingPick = false);
 		void Reset();
 
 	private:
