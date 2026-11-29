@@ -14,6 +14,7 @@
 namespace locksmith
 {
 	using Microsoft::WRL::ComPtr;
+	using hydrahook::samples::OverlayDrawResult;
 
 	namespace
 	{
@@ -167,17 +168,21 @@ namespace locksmith
 		return true;
 	}
 
-	void Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic)
+	OverlayDrawResult Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic)
 	{
 		auto& r = *renderer_;
 		const auto completed = r.fence->GetCompletedValue();
-		if (completed == UINT64_MAX || completed < r.submitted || r.pendingSignal)
-			return;
+		if (completed == UINT64_MAX)
+			return OverlayDrawResult::GraphicsError;
+		if (r.pendingSignal)
+			return OverlayDrawResult::SignalFailed;
+		if (completed < r.submitted)
+			return OverlayDrawResult::GpuBusy;
 		r.inFlight.Reset();
 		ComPtr<ID3D12Resource> buffer;
 		if (FAILED(chain.GetBuffer(chain.GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer))) ||
 			FAILED(r.allocator->Reset()) || FAILED(r.list->Reset(r.allocator.Get(), nullptr)))
-			return;
+			return OverlayDrawResult::GraphicsError;
 
 		ContextScope active(r.context);
 		auto& io = ImGui::GetIO();
@@ -201,11 +206,12 @@ namespace locksmith
 		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
 		r.list->ResourceBarrier(1, &barrier);
 		if (FAILED(r.list->Close()))
-			return;
+			return OverlayDrawResult::GraphicsError;
 		r.inFlight = std::move(buffer);
 		ID3D12CommandList* lists[]{r.list.Get()};
 		r.queue->ExecuteCommandLists(1, lists);
 		r.pendingSignal = FAILED(r.queue->Signal(r.fence.Get(), ++r.submitted));
+		return r.pendingSignal ? OverlayDrawResult::SignalFailed : OverlayDrawResult::Submitted;
 	}
 
 	bool Overlay::Close(std::chrono::milliseconds timeout)

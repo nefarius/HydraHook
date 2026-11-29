@@ -72,6 +72,7 @@ namespace
 
 	HMODULE module = nullptr;
 	std::mutex gate;
+	OverlayDrawStats overlayStats("Locksmith");
 	Session* session = nullptr;
 	bool stopping = false;
 
@@ -431,8 +432,10 @@ namespace
 		if (flags & DXGI_PRESENT_TEST)
 			return;
 		std::unique_lock lock(gate, std::try_to_lock);
-		if (!lock.owns_lock() || !session || session->resizeChain || session->drainingQueue || session->failed)
-			return;
+		if (!lock.owns_lock())
+			return overlayStats.Record(OverlayDrawResult::WorkerBusy);
+		if (!session || session->resizeChain || session->drainingQueue || session->failed)
+			return overlayStats.Record(OverlayDrawResult::Inactive);
 		auto& s = *session;
 		if (!s.chain)
 		{
@@ -493,7 +496,7 @@ namespace
 			}
 		}
 		else if (observed.Get() != s.queue.Get())
-			return;
+			return overlayStats.Record(OverlayDrawResult::QueueUnavailable);
 		SampleKeys(s);
 		const auto now = Clock::now();
 		if (now >= s.nextCapture)
@@ -513,7 +516,9 @@ namespace
 				s.nextCapture = now + 200ms;
 		}
 		if (s.view && Clock::now() - s.hintTime < 800ms)
-			s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active());
+			overlayStats.Record(s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active()));
+		else
+			overlayStats.Record(OverlayDrawResult::Hidden);
 	}
 
 	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION extension)

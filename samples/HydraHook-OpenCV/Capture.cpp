@@ -36,6 +36,7 @@ SOFTWARE.
 #include <opencv2/core.hpp>
 
 #include "../common/RgbReadback.h"
+#include "../common/OverlayDrawStats.h"
 #include <wrl/client.h>
 
 #include <imgui.h>
@@ -63,6 +64,7 @@ static constexpr UINT D3D12_SRV_HEAP_SIZE = 64;
 #endif
 
 using Microsoft::WRL::ComPtr;
+using hydrahook::samples::OverlayDrawResult;
 using ReadbackClock = std::chrono::steady_clock;
 
 // All per-engine runtime state of this sample. Lives in the engine's custom context memory:
@@ -82,6 +84,7 @@ struct OpenCVContext
 
 	struct D3D12State
 	{
+		hydrahook::samples::OverlayDrawStats draws{"OpenCV"};
 		bool initialized = false;
 		bool resizeDeferred = false;
 		bool fenceSignalFailed = false;
@@ -1040,7 +1043,7 @@ static void EvtHydraHookD3D12PrePresent(
 
 	RenderGate gate(ctx);
 	if (!gate.allow || d.resizeInProgress)
-		return;
+		return d.draws.Record(OverlayDrawResult::Inactive);
 
 	DXGI_SWAP_CHAIN_DESC sd{};
 	if (FAILED(pSwapChain->GetDesc(&sd)) || (d.window && d.window != sd.OutputWindow))
@@ -1051,7 +1054,7 @@ static void EvtHydraHookD3D12PrePresent(
 	ComPtr<ID3D12CommandQueue> currentQueue;
 	currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(pSwapChain));
 	if (!currentQueue)
-		return;
+		return d.draws.Record(OverlayDrawResult::QueueUnavailable);
 
 	if (d.resizeDeferred || d.rebuildAfterResize || (d.chain && d.chain != pSwapChain))
 	{
@@ -1066,7 +1069,7 @@ static void EvtHydraHookD3D12PrePresent(
 		d.resizeDeferred = false;
 	}
 	if (d.initialized && currentQueue.Get() != d.pCommandQueue)
-		return;
+		return d.draws.Record(OverlayDrawResult::QueueUnavailable);
 
 	if (!d.initialized)
 	{
@@ -1198,8 +1201,10 @@ static void EvtHydraHookD3D12PrePresent(
 	Capture_TryHookWindow(ctx, sd.OutputWindow);
 #endif
 
-	if (!D3D12_WaitForGpu(ctx, 0) || FAILED(d.pDevice->GetDeviceRemovedReason()))
-		return;
+	if (FAILED(d.pDevice->GetDeviceRemovedReason()))
+		return d.draws.Record(OverlayDrawResult::GraphicsError);
+	if (!D3D12_WaitForGpu(ctx, 0))
+		return d.draws.Record(d.fenceSignalFailed ? OverlayDrawResult::SignalFailed : OverlayDrawResult::GpuBusy);
 	if (!d.pCommandList && !D3D12_CreateCommandList(d))
 		return;
 	if (FAILED(d.pCommandAllocator->Reset()) || FAILED(d.pCommandList->Reset(d.pCommandAllocator, nullptr)))
@@ -1249,14 +1254,15 @@ static void EvtHydraHookD3D12PrePresent(
 	auto& pending = ctx.pending;
 	std::unique_lock lock(pending.mutex, std::try_to_lock);
 	if (!lock.owns_lock())
-		return;
+		return d.draws.Record(OverlayDrawResult::WorkerBusy);
 	pending.overlaySource = std::move(backBuffer);
 	pending.overlayFence = d.pFence;
 	pending.overlayFenceValue = d.fenceLastSignaledValue + 1;
 	ID3D12CommandList* lists[]{d.pCommandList};
 	d.pCommandQueue->ExecuteCommandLists(1, lists);
-	D3D12_SignalOverlay(d);
+	const bool signaled = D3D12_SignalOverlay(d);
 	pending.cv.notify_one();
+	d.draws.Record(signaled ? OverlayDrawResult::Submitted : OverlayDrawResult::SignalFailed);
 }
 
 static void EvtHydraHookD3D12PreResizeBuffers(
