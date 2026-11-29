@@ -153,7 +153,7 @@ namespace
 		using locksmith::vision::Status;
 		try
 		{
-			const auto image = locksmith::lab::LoadImage(path);
+			const auto image = locksmith::lab::ReadRgbImage(path);
 			const auto reading = locksmith::vision::ReadSixPlateDoor(image.View());
 			std::cout << "Geometry confidence: " << reading.confidence << '\n';
 			if (reading.status != Status::Recognized)

@@ -139,7 +139,7 @@ namespace
 			Point{191, 228}, Point{213, 242}, Point{235, 255}})
 			paint(point, 1, {135, 150, 174});
 		const auto selected = ReadSixPlateDoor(frame);
-		Check(selected.selected == 5, "cool plate color identifies the highlighted bottom plate");
+		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
 	}
 
 }

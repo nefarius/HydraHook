@@ -19,5 +19,5 @@ namespace locksmith::lab
 		}
 	};
 
-	Image LoadImage(const std::filesystem::path& path);
+	Image ReadRgbImage(const std::filesystem::path& path);
 }

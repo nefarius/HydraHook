@@ -139,6 +139,25 @@ jobs:
             }
           }
 
+      - name: Verify Locksmith screenshot decoding
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          $png = Join-Path $env:RUNNER_TEMP 'locksmith-blank.png'
+          $bitmap = [System.Drawing.Bitmap]::new(1920, 1080)
+          try {
+            $bitmap.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+          } finally {
+            $bitmap.Dispose()
+          }
+          $output = & "bin/${{ matrix.artifact }}/HydraHook-LocksmithLab.exe" --image $png
+          $output
+          if ($LASTEXITCODE -ne 5 -or $output -notcontains 'No matching lock geometry') {
+            throw 'Locksmith Lab did not decode and reject a blank PNG'
+          }
+          exit 0
+
       - name: Verify HydraHook.dll exports
         shell: pwsh
         run: |

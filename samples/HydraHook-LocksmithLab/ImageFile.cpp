@@ -110,7 +110,7 @@ namespace locksmith::lab
 #endif
 	}
 
-	Image LoadImage(const std::filesystem::path& path)
+	Image ReadRgbImage(const std::filesystem::path& path)
 	{
 		if (path.extension() == ".ppm" || path.extension() == ".PPM")
 			return LoadPpm(path);
