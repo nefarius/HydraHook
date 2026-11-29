@@ -63,8 +63,8 @@ At 60 FPS the readout is approximately `60 FPS  |  16.7 ms`. Both numbers come f
 
 The label refreshes at most twice per second and shows `-- FPS` during warm-up. A gap of two seconds or more starts a fresh measurement. The update interval and pause threshold are in [FrameRate.h](FrameRate.h). The sample uses the [ImGui sample's host](../HydraHook-ImGui/dllmain.cpp) for Direct3D rendering; the scene hooks it calls are in [FpsOverlay.cpp](FpsOverlay.cpp).
 
-## Size
-
 The shared host applies the [ImGui sample’s D3D12 queue requirements](../HydraHook-ImGui/README.md#usage) to the FPS overlay.
+
+## Size
 
 `Release` builds use `/O1`, string pooling, and `/Gw`. The menu uses only core ImGui widgets and the INI code uses Win32 file calls, with no `<filesystem>` or iostreams.
