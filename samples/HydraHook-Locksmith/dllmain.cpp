@@ -8,6 +8,8 @@
 
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -21,6 +23,11 @@ namespace
 	using Clock = std::chrono::steady_clock;
 	using namespace hydrahook::samples;
 	using Microsoft::WRL::ComPtr;
+	struct KeyEvent
+	{
+		char key;
+		Clock::time_point time;
+	};
 
 	struct Session
 	{
@@ -29,8 +36,15 @@ namespace
 		ComPtr<IDXGISwapChain3> chain;
 		ComPtr<ID3D12CommandQueue> queue;
 		std::jthread worker;
-		std::optional<locksmith::Hint> hint;
+		std::optional<locksmith::LearningView> view;
 		Clock::time_point hintTime{};
+		HWND window = nullptr;
+		std::array<KeyEvent, 8> keys{};
+		std::size_t keyCount = 0;
+		std::size_t effectCount = 0;
+		unsigned keysDown = 0;
+		bool focused = false;
+		bool learning = false;
 		std::uint64_t generation = 0;
 		bool initialized = false;
 		bool resizing = false;
@@ -44,7 +58,9 @@ namespace
 
 	bool CloseGraphics(Session& s)
 	{
-		s.hint.reset();
+		s.view.reset();
+		s.keyCount = 0;
+		s.focused = false;
 		s.initialized = false;
 		const bool clearedOverlay = s.overlay.Close();
 		const bool clearedCapture = SUCCEEDED(s.capture.Close(1500ms));
@@ -53,6 +69,38 @@ namespace
 		s.chain.Reset();
 		s.queue.Reset();
 		return true;
+	}
+
+	void SampleKeys(Session& s)
+	{
+		constexpr char keys[]{'A', 'D', 'W', 'S', 'R', VK_ESCAPE};
+		const bool focused = GetForegroundWindow() == s.window;
+		unsigned down = 0;
+		for (unsigned i = 0; focused && i < std::size(keys); ++i)
+			if (GetAsyncKeyState(keys[i]) & 0x8000)
+				down |= 1u << i;
+		const auto now = Clock::now();
+		const auto record = [&](char key)
+		{
+			if (s.keyCount == s.keys.size())
+			{
+				s.keyCount = 0;
+				key = '\0';
+			}
+			s.keys[s.keyCount++] = {key, now};
+		};
+		if (focused && s.focused)
+		{
+			for (unsigned i = 0; i < std::size(keys); ++i)
+				if ((down & ~s.keysDown) & (1u << i))
+					record(keys[i]);
+		}
+		else if (s.focused)
+		{
+			record('\0');
+		}
+		s.focused = focused;
+		s.keysDown = down;
 	}
 
 	void Work(std::stop_token stop, Session* s)
@@ -64,16 +112,27 @@ namespace
 			if (length == 0 || length >= MAX_PATH)
 				throw std::runtime_error("could not resolve the profile path");
 			const auto profile = std::filesystem::path(path).parent_path() / L"Locksmith-profile.txt";
-			std::ifstream input(profile);
-			if (!input)
-				throw std::runtime_error("Locksmith-profile.txt is missing");
-			locksmith::Guidance guidance(locksmith::ReadPuzzle(input));
-			HydraHookEngineLogInfo("Locksmith profile loaded");
+			std::optional<locksmith::Guidance> guidance;
+			if (std::filesystem::exists(profile))
+			{
+				std::ifstream input(profile);
+				if (!input)
+					throw std::runtime_error("could not open Locksmith-profile.txt");
+				guidance.emplace(locksmith::ReadPuzzle(input));
+			}
+			locksmith::Learner learner;
+			{
+				std::lock_guard lock(gate);
+				s->learning = !guidance;
+			}
+			HydraHookEngineLogInfo(guidance ? "Locksmith profile loaded" : "Locksmith learning move effects");
 
 			std::uint64_t lastGeneration = 0;
 			while (!stop.stop_requested())
 			{
 				CapturedFrame frame;
+				std::array<KeyEvent, 8> events{};
+				std::size_t eventCount = 0;
 				std::uint64_t generation = 0;
 				HRESULT status = S_FALSE;
 				{
@@ -98,12 +157,25 @@ namespace
 						}
 						status = s->capture.TryReadLatest(frame);
 						generation = s->generation;
+						if (status == S_OK && s->learning)
+						{
+							while (eventCount < s->keyCount && s->keys[eventCount].time <= frame.timestamp)
+							{
+								events[eventCount] = s->keys[eventCount];
+								++eventCount;
+							}
+							if (eventCount > 0)
+							{
+								std::move(s->keys.begin() + eventCount, s->keys.begin() + s->keyCount, s->keys.begin());
+								s->keyCount -= eventCount;
+							}
+						}
 					}
 				}
 				if (FAILED(status))
 				{
 					std::lock_guard lock(gate);
-					s->hint.reset();
+					s->view.reset();
 					s->failed = true;
 					HydraHookEngineLogError("Locksmith readback failed (0x%08X)", static_cast<unsigned>(status));
 					return;
@@ -112,19 +184,45 @@ namespace
 				{
 					if (generation != lastGeneration)
 					{
-						guidance.Reset();
+						if (guidance)
+							guidance->Reset();
+						else
+							learner.Reset();
 						lastGeneration = generation;
 					}
 					const auto rgb = ToRgb8(frame);
 					const auto reading = locksmith::vision::ReadSixPlateDoor({frame.width, frame.height, frame.width * 3, rgb});
-					const auto hint = guidance.Observe(reading, stop);
+					std::optional<locksmith::LearningView> view;
+					if (guidance)
+					{
+						if (const auto hint = guidance->Observe(reading, stop))
+							view = locksmith::LearningView{.hint = hint};
+					}
+					else
+					{
+						for (std::size_t i = 0; i < eventCount; ++i)
+							learner.Key(events[i].key, events[i].time);
+						view = learner.Observe(reading, frame.timestamp, stop);
+					}
 					std::lock_guard lock(gate);
 					if (generation == s->generation && !s->failed)
 					{
-						if (hint && hint != s->hint)
-							HydraHookEngineLogInfo("Locksmith next plate %zu, %c, %zu moves left (selected %zu)",
-								hint->plate + 1, hint->key, hint->remaining, hint->selected + 1);
-						s->hint = hint;
+						if (view && view->learned != s->effectCount)
+						{
+							s->effectCount = view->learned;
+							HydraHookEngineLogInfo("Locksmith measured effects: %zu/12", s->effectCount);
+						}
+						if (view && view->hint && (!s->view || s->view->hint != view->hint))
+						{
+							const auto& hint = *view->hint;
+							if (hint.remaining > 0)
+								HydraHookEngineLogInfo("Locksmith next plate %zu, %c, %zu moves left (selected %zu)",
+									hint.plate + 1, hint.key, hint.remaining, hint.selected + 1);
+							else
+								HydraHookEngineLogInfo("Locksmith learning %zu/12 effects, plate %zu, %c (selected %zu)",
+									view->learned, hint.plate + 1, hint.key, hint.selected + 1);
+						}
+						s->view = view;
 						s->hintTime = frame.timestamp;
 					}
 				}
@@ -136,7 +234,7 @@ namespace
 		{
 			std::lock_guard lock(gate);
 			s->failed = true;
-			s->hint.reset();
+			s->view.reset();
 			HydraHookEngineLogError("Locksmith worker failed: %s", error.what());
 		}
 	}
@@ -161,6 +259,7 @@ namespace
 				queue.Attach(HydraHookEngineGetD3D12CommandQueue(chain));
 			if (queue)
 			{
+				s.window = window;
 				s.chain = std::move(candidate);
 				s.queue = std::move(queue);
 			}
@@ -168,15 +267,17 @@ namespace
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
 			return;
+		if (s.learning)
+			SampleKeys(s);
 		const auto hr = s.capture.TryCapture();
 		if (FAILED(hr))
 		{
 			s.failed = true;
-			s.hint.reset();
+			s.view.reset();
 			return;
 		}
-		if (s.hint && Clock::now() - s.hintTime < 800ms)
-			s.overlay.Draw(*s.chain.Get(), *s.hint);
+		if (s.view && Clock::now() - s.hintTime < 800ms)
+			s.overlay.Draw(*s.chain.Get(), *s.view);
 	}
 
 	void PreResize(IDXGISwapChain* chain, UINT, UINT, UINT, DXGI_FORMAT, UINT, PHYDRAHOOK_EVT_PRE_EXTENSION)

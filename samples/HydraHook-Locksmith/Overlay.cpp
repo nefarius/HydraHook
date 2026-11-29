@@ -33,33 +33,43 @@ namespace locksmith
 			ImGuiContext* previous;
 		};
 
-		void DrawHint(const Hint& hint)
+		void DrawHint(const LearningView& view)
 		{
 			auto* draw = ImGui::GetForegroundDrawList();
 			constexpr ImU32 accent = IM_COL32(255, 208, 118, 255);
-			const float plate = static_cast<float>(hint.plate);
-			const ImVec2 pin(1618.0f - plate * 29.75f, 353.0f + plate * 18.0f);
-			draw->AddCircle(pin, 13.0f, IM_COL32(0, 0, 0, 240), 0, 5.0f);
-			draw->AddCircle(pin, 13.0f, accent, 0, 2.5f);
-
-			const float direction = hint.key == 'A' ? -1.0f : 1.0f;
-			const ImVec2 tail(pin.x + direction * 17, pin.y + direction * 10);
-			const ImVec2 tip(pin.x + direction * 41, pin.y + direction * 23);
-			draw->AddLine(tail, tip, accent, 3.0f);
-			draw->AddTriangleFilled(tip, {tip.x - direction * 15, tip.y + direction * 1},
-				{tip.x - direction * 7, tip.y - direction * 13}, accent);
-
 			char title[64]{};
 			char instruction[80]{};
-			std::snprintf(title, sizeof(title), "Plate %zu  |  %zu move%s left",
-				hint.plate + 1, hint.remaining, hint.remaining == 1 ? "" : "s");
-			if (hint.selected == hint.plate)
-				std::snprintf(instruction, sizeof(instruction), "Tap %c", hint.key);
+			if (view.hint)
+			{
+				const auto& hint = *view.hint;
+				const float plate = static_cast<float>(hint.plate);
+				const ImVec2 pin(1618.0f - plate * 29.75f, 353.0f + plate * 18.0f);
+				draw->AddCircle(pin, 13.0f, IM_COL32(0, 0, 0, 240), 0, 5.0f);
+				draw->AddCircle(pin, 13.0f, accent, 0, 2.5f);
+				const float direction = hint.key == 'A' ? -1.0f : 1.0f;
+				const ImVec2 tail(pin.x + direction * 17, pin.y + direction * 10);
+				const ImVec2 tip(pin.x + direction * 41, pin.y + direction * 23);
+				draw->AddLine(tail, tip, accent, 3.0f);
+				draw->AddTriangleFilled(tip, {tip.x - direction * 15, tip.y + direction * 1},
+					{tip.x - direction * 7, tip.y - direction * 13}, accent);
+				if (hint.remaining > 0)
+					std::snprintf(title, sizeof(title), "Plate %zu  |  %zu move%s left",
+						hint.plate + 1, hint.remaining, hint.remaining == 1 ? "" : "s");
+				else
+					std::snprintf(title, sizeof(title), "Learn plate %zu  |  %zu/12 effects", hint.plate + 1, view.learned);
+				if (hint.selected == hint.plate)
+					std::snprintf(instruction, sizeof(instruction), "Tap %c", hint.key);
+				else
+				{
+					const bool upwards = hint.selected > hint.plate;
+					const auto distance = upwards ? hint.selected - hint.plate : hint.plate - hint.selected;
+					std::snprintf(instruction, sizeof(instruction), "%c x%zu, then %c", upwards ? 'W' : 'S', distance, hint.key);
+				}
+			}
 			else
 			{
-				const bool upwards = hint.selected > hint.plate;
-				const auto distance = upwards ? hint.selected - hint.plate : hint.plate - hint.selected;
-				std::snprintf(instruction, sizeof(instruction), "%c x%zu, then %c", upwards ? 'W' : 'S', distance, hint.key);
+				std::snprintf(title, sizeof(title), "Learning  |  %zu/12 effects", view.learned);
+				std::snprintf(instruction, sizeof(instruction), "%s", view.settling ? "Waiting for plates" : "No move found");
 			}
 			draw->AddRectFilled({1150, 790}, {1457, 866}, IM_COL32(18, 16, 12, 225), 5);
 			draw->AddRectFilled({1150, 790}, {1154, 866}, accent, 2);
@@ -156,7 +166,7 @@ namespace locksmith
 		return true;
 	}
 
-	void Overlay::Draw(IDXGISwapChain3& chain, const Hint& hint)
+	void Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view)
 	{
 		auto& r = *renderer_;
 		const auto completed = r.fence->GetCompletedValue();
@@ -174,7 +184,7 @@ namespace locksmith
 		io.DeltaTime = 1.0f / 60.0f;
 		ImGui_ImplDX12_NewFrame();
 		ImGui::NewFrame();
-		DrawHint(hint);
+		DrawHint(view);
 		ImGui::Render();
 
 		const auto target = r.target->GetCPUDescriptorHandleForHeapStart();

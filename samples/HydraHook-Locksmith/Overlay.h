@@ -16,7 +16,7 @@ namespace locksmith
 		~Overlay();
 		bool Initialize(IDXGISwapChain3& chain, ID3D12CommandQueue& queue);
 		bool Close();
-		void Draw(IDXGISwapChain3& chain, const Hint& hint);
+		void Draw(IDXGISwapChain3& chain, const LearningView& view);
 
 	private:
 		struct Renderer;

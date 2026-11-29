@@ -82,4 +82,156 @@ namespace locksmith
 		return Hint{static_cast<std::size_t>(action[1] - '1'), *reading.selected,
 			action.ends_with("-plus") ? 'A' : 'D', moves_.size()};
 	}
+
+	void Learner::Reset()
+	{
+		*this = Learner{};
+	}
+
+	void Learner::Key(char key, Time time)
+	{
+		if (key == '\x1b')
+		{
+			Reset();
+			return;
+		}
+		if ((key == 'A' || key == 'D') && stable_ && !probe_)
+			probe_ = Probe{*stable_, stable_->selected * 2 + (key == 'D'), time};
+		else
+			probe_.reset();
+		stable_.reset();
+		previous_.reset();
+	}
+
+	void Learner::ObserveEffect(const Sample& after, Time time)
+	{
+		using namespace std::chrono_literals;
+		if (!probe_ || time <= probe_->pressed)
+			return;
+		if (after.selected != probe_->before.selected || time - probe_->pressed > 2s)
+		{
+			probe_.reset();
+			return;
+		}
+		const auto id = probe_->action;
+		if (after.positions == probe_->before.positions)
+		{
+			if (time - probe_->pressed < 650ms)
+				return;
+			if (!actions_[id])
+			{
+				blocked_[id].insert(after.positions);
+				plannedFrom_.clear();
+			}
+		}
+		else
+		{
+			State offsets;
+			for (std::size_t plate = 0; plate < after.positions.size(); ++plate)
+				offsets.push_back(static_cast<Position>(after.positions[plate] - probe_->before.positions[plate]));
+			const auto singleTap = std::ranges::all_of(offsets, [](Position offset) { return offset >= -1 && offset <= 1; });
+			if (singleTap && offsets[after.selected] == (id % 2 ? -1 : 1))
+			{
+				if (!actions_[id])
+					actions_[id] = Action{std::move(offsets)};
+				else if (actions_[id]->offsets != offsets)
+					actions_[id].reset();
+				blocked_[id].clear();
+				plannedFrom_.clear();
+			}
+		}
+		probe_.reset();
+	}
+
+	void Learner::Plan(const State& state, std::stop_token stop)
+	{
+		plannedFrom_ = state;
+		next_.reset();
+		remaining_ = 0;
+		Topology topology{std::vector<PositionRange>(state.size(), {-3, 3}), State(state.size(), 0), {}};
+		std::vector<ActionId> known;
+		for (ActionId id = 0; id < actions_.size(); ++id)
+		{
+			if (actions_[id])
+			{
+				topology.actions.push_back(*actions_[id]);
+				known.push_back(id);
+			}
+		}
+		const auto result = Solve(topology, state, SearchLimits{.stop = stop});
+		if (result.status == SolveStatus::Solved && !result.moves.empty() && VerifySolution(topology, state, result.moves))
+		{
+			next_ = known[result.moves.front()];
+			remaining_ = result.moves.size();
+			return;
+		}
+		if (known.size() == actions_.size())
+			return;
+
+		// Take the shortest available route to a legal position for another probe.
+		struct PositionToProbe
+		{
+			State state;
+			std::optional<ActionId> first;
+		};
+		std::set<State> seen{state};
+		std::vector<PositionToProbe> frontier{{state, {}}};
+		for (std::size_t i = 0; i < frontier.size() && !stop.stop_requested(); ++i)
+		{
+			const auto current = frontier[i];
+			for (ActionId action = 0; action < actions_.size(); ++action)
+			{
+				const int dest = current.state[action / 2] + (action % 2 ? -1 : 1);
+				if (!actions_[action] && dest >= -3 && dest <= 3 && !blocked_[action].contains(current.state))
+				{
+					next_ = current.first.value_or(action);
+					return;
+				}
+			}
+			for (ActionId iAction = 0; iAction < known.size() && frontier.size() < 4096; ++iAction)
+			{
+				auto adjacent = ApplyMove(topology, current.state, iAction);
+				if (adjacent && seen.insert(*adjacent).second)
+					frontier.push_back({std::move(*adjacent), current.first.value_or(known[iAction])});
+			}
+		}
+	}
+
+	std::optional<LearningView> Learner::Observe(const vision::Reading& reading, Time time, std::stop_token stop)
+	{
+		if (reading.status == vision::Status::NoMatch && ++missing_ >= 4)
+			Reset();
+		if (reading.status != vision::Status::Recognized || !reading.selected || *reading.selected >= 6 ||
+			reading.positions.size() != 6 || !std::ranges::all_of(reading.positions, [](Position p) { return p >= -3 && p <= 3; }))
+		{
+			previous_.reset();
+			stable_.reset();
+			return {};
+		}
+		missing_ = 0;
+		if (std::ranges::all_of(reading.positions, [](Position p) { return p == 0; }))
+		{
+			Reset();
+			return {};
+		}
+		const Sample sample{reading.positions, *reading.selected};
+		if (previous_ != sample)
+		{
+			previous_ = sample;
+			stable_.reset();
+			return {};
+		}
+		ObserveEffect(sample, time);
+		LearningView view{.learned = static_cast<std::size_t>(std::ranges::count_if(actions_,
+			[](const auto& action) { return action.has_value(); })), .settling = probe_.has_value()};
+		if (!probe_)
+		{
+			stable_ = sample;
+			if (plannedFrom_ != sample.positions)
+				Plan(sample.positions, stop);
+			if (next_)
+				view.hint = Hint{*next_ / 2, sample.selected, *next_ % 2 ? 'D' : 'A', remaining_};
+		}
+		return view;
+	}
 }

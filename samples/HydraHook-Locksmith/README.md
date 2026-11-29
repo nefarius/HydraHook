@@ -8,7 +8,9 @@ See the [implementation progress](../../docs/locksmith/implementation-progress.m
 
 ## Live overlay preview
 
-Put the action table for the intended chest beside the x64 DLL as `Locksmith-profile.txt` before injecting. The fixture directory contains tables for the measured difficulty-3 and difficulty-4 chests. Open the matching chest at its starting state with the game at 1920×1080.
+Run Gothic at 1920×1080 and open a lock with the calibrated six-plate layout. With no `Locksmith-profile.txt` beside the x64 DLL, the overlay learns the effects of individual A and D taps from stable before-and-after frames. Follow the suggested plate with W or S, wait for the overlay to show `Tap A` or `Tap D`, then tap once and wait for the next hint. The overlay starts giving solution moves as soon as the observed effects provide a replayable path to the centered pins. Learned effects are kept for the current lock session.
+
+For a previously measured chest, put its action table beside the DLL as `Locksmith-profile.txt` before injecting and open that chest at its starting state. The fixtures include tables for the measured difficulty-3 and difficulty-4 chests.
 
 The overlay waits for two matching position readings and highlights the next plate. It shows the W or S selection steps when needed, followed by the A or D move. It replans from stable changes and hides guidance during missing or ambiguous reads. Game input remains with the player. The overlay submits its draw after capture, on the same queue.
 

@@ -176,6 +176,51 @@ namespace
 		Check(!guidance.Observe(reading) && !guidance.Observe(reading), "after loss the profile requires the opening state");
 	}
 
+	void TestLearning()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		Learner::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		const auto sample = [&] { return learner.Observe(reading, time += 200ms); };
+		Check(!sample(), "the learner waits for a stable baseline");
+		const auto first = sample();
+		Check(first && first->hint == Hint{0, 0, 'A', 0}, "an unknown effect is offered as a probe");
+		learner.Key('A', time + 1ms);
+		reading.positions = {-1, 1, 0, 0, 0, 0};
+		Check(!sample(), "a changed frame alone does not teach the effect");
+		const auto solved = sample();
+		Check(solved && solved->learned == 1 && solved->hint == Hint{0, 0, 'A', 1},
+			"one observed linked effect is enough to solve from the new state");
+		reading.positions = {0, 0, 0, 0, 0, 0};
+		Check(!sample(), "centered positions clear the learner");
+
+		reading.positions = {0, 3, 0, 0, 0, 0};
+		(void)sample();
+		(void)sample();
+		learner.Key('A', time + 1ms);
+		(void)sample();
+		const auto waiting = sample();
+		Check(waiting && waiting->settling && waiting->learned == 0, "an unchanged frame waits for the move to settle");
+		(void)sample();
+		const auto blocked = sample();
+		Check(blocked && blocked->learned == 0 && blocked->hint == Hint{0, 0, 'D', 0},
+			"an unchanged probe is skipped at its current state without learning an effect");
+
+		learner.Key('D', time + 1ms);
+		learner.Key('D', time + 2ms);
+		reading.positions[0] = -1;
+		(void)sample();
+		const auto overlapping = sample();
+		Check(overlapping && overlapping->learned == 0, "overlapping taps cannot teach a move");
+		learner.Key('A', time + 1ms);
+		reading.selected = 1;
+		reading.positions[0] = 0;
+		(void)sample();
+		const auto changedPlate = sample();
+		Check(changedPlate && changedPlate->learned == 0, "a selection change cancels a pending probe");
+	}
+
 }
 
 int main()
@@ -185,5 +230,6 @@ int main()
 	TestLimitsAndValidation();
 	TestImageRecognition();
 	TestGuidance();
+	TestLearning();
 	std::cout << "Locksmith solver and vision tests passed\n";
 }
