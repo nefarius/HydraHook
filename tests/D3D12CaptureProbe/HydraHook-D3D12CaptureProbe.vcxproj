@@ -50,8 +50,6 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="CaptureProbe.cpp" />
-    <ClCompile Include="..\..\samples\common\D3D12FrameCapture.cpp" />
-    <ClInclude Include="..\..\samples\common\D3D12FrameCapture.h" />
   </ItemGroup>
 
   <ItemGroup>

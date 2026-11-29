@@ -41,6 +41,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
+      <AdditionalIncludeDirectories>$(SolutionDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level4</WarningLevel>
       <ExceptionHandling>Sync</ExceptionHandling>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -54,8 +55,11 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="D3D12CaptureTests.cpp" />
-    <ClCompile Include="..\..\samples\common\D3D12FrameCapture.cpp" />
-    <ClInclude Include="..\..\samples\common\D3D12FrameCapture.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HydraHook\HydraHook.vcxproj">
+      <Project>{db383579-da7f-48c0-ab1f-7c4c93544e2c}</Project>
+    </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

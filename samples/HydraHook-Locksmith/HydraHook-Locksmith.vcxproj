@@ -55,8 +55,6 @@
     <ClCompile Include="solver\PuzzleFile.cpp" />
     <ClCompile Include="solver\PuzzleSolver.cpp" />
     <ClCompile Include="vision\LockInterface.cpp" />
-    <ClCompile Include="..\common\D3D12FrameCapture.cpp" />
-    <ClInclude Include="..\common\D3D12FrameCapture.h" />
   </ItemGroup>
 
   <ItemGroup>

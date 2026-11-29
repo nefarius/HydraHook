@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -36,7 +37,8 @@ namespace
 
 	struct Session
 	{
-		D3D12FrameCapture capture;
+		PHYDRAHOOK_D3D12_READBACK capture = nullptr;
+		Clock::time_point nextCapture{};
 		locksmith::Overlay overlay;
 		ComPtr<IDXGISwapChain3> chain;
 		ComPtr<ID3D12CommandQueue> queue;
@@ -107,7 +109,7 @@ namespace
 		s.initialized = false;
 		s.readbackLogged = false;
 		const bool clearedOverlay = s.overlay.Close(timeout);
-		const bool clearedCapture = SUCCEEDED(s.capture.Close(timeout));
+		const bool clearedCapture = SUCCEEDED(HydraHookD3D12ReadbackDestroy(&s.capture, static_cast<DWORD>(timeout.count())));
 		if (!clearedOverlay || !clearedCapture)
 			return false;
 		s.chain.Reset();
@@ -239,7 +241,8 @@ namespace
 			std::uint64_t lastGeneration = 0;
 			while (!stop.stop_requested())
 			{
-				CapturedFrame frame;
+				ReadbackFrame frame;
+				Clock::time_point frameTime;
 				std::array<KeyEvent, 8> events{};
 				std::size_t eventCount = 0;
 				std::uint64_t generation = 0;
@@ -275,7 +278,13 @@ namespace
 								s->queue.Reset();
 								continue;
 							}
-							status = s->capture.Initialize(*s->chain.Get(), *s->queue.Get());
+							ComPtr<ID3D12Resource> buffer;
+							status = s->chain->GetBuffer(s->chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
+							if (SUCCEEDED(status))
+							{
+								const auto sourceDesc = buffer->GetDesc();
+								status = HydraHookD3D12ReadbackCreate(s->queue.Get(), &sourceDesc, &s->capture);
+							}
 							if (FAILED(status) || !s->overlay.Initialize(*s->chain.Get(), *s->queue.Get()))
 							{
 								s->failed = true;
@@ -283,15 +292,23 @@ namespace
 									static_cast<unsigned>(status));
 								continue;
 							}
-							s->capture.SetMode(CaptureMode::Periodic);
+							s->nextCapture = {};
 							s->initialized = true;
 							HydraHookEngineLogInfo("Locksmith D3D12 capture and overlay initialized");
 						}
-						status = s->capture.TryReadLatest(frame);
+						status = HydraHookD3D12ReadbackTryReadLatest(s->capture, &frame);
 						generation = s->generation;
 						if (status == S_OK)
 						{
-							while (eventCount < s->keyCount && s->keys[eventCount].time <= frame.timestamp)
+							// MSVC steady_clock uses the same QPC epoch. Convert the
+							// submission counter directly without resampling either clock.
+							LARGE_INTEGER frequency{};
+							QueryPerformanceFrequency(&frequency);
+							const auto seconds = std::chrono::seconds(frame.TimestampQpc / frequency.QuadPart);
+							const auto fraction = std::chrono::duration<double>(
+								static_cast<double>(frame.TimestampQpc % frequency.QuadPart) / static_cast<double>(frequency.QuadPart));
+							frameTime = Clock::time_point(seconds + std::chrono::duration_cast<Clock::duration>(fraction));
+							while (eventCount < s->keyCount && s->keys[eventCount].time <= frameTime)
 							{
 								events[eventCount] = s->keys[eventCount];
 								++eventCount;
@@ -324,14 +341,14 @@ namespace
 						lastGeneration = generation;
 					}
 					const auto rgb = ToRgb8(frame);
-					const auto reading = locksmith::vision::ReadLock({frame.width, frame.height, frame.width * 3, rgb});
+					const auto reading = locksmith::vision::ReadLock({frame.Width, frame.Height, frame.Width * 3, rgb});
 					std::optional<locksmith::PickBreak> broken;
 					bool replacingPick = false;
 					{
 						std::lock_guard lock(gate);
 						if (generation == s->generation && !s->failed)
 						{
-							if (s->resumeRequested && s->autoRequest && frame.timestamp >= *s->autoRequest &&
+							if (s->resumeRequested && s->autoRequest && frameTime >= *s->autoRequest &&
 								reading.status == locksmith::vision::Status::Recognized && reading.selected)
 							{
 								s->resumeRequested = false;
@@ -343,7 +360,7 @@ namespace
 									HydraHookEngineLogInfo("Locksmith has no saved model for this plate count");
 								}
 							}
-							broken = s->automatic.ObservePick(reading, frame.timestamp);
+							broken = s->automatic.ObservePick(reading, frameTime);
 							replacingPick = s->automatic.ReplacingPick();
 							if (broken)
 								HydraHookEngineLogInfo("Locksmith detected a pick break on plate %zu, %c; %s",
@@ -363,7 +380,7 @@ namespace
 							learner.Key(events[i].key, events[i].time);
 						if (broken)
 							learner.PickBroke(*broken);
-						view = learner.Observe(reading, frame.timestamp, stop, replacingPick);
+						view = learner.Observe(reading, frameTime, stop, replacingPick);
 					}
 					std::lock_guard lock(gate);
 					if (generation == s->generation && !s->failed)
@@ -371,11 +388,11 @@ namespace
 						if (!s->readbackLogged)
 						{
 							s->readbackLogged = true;
-							HydraHookEngineLogInfo("Locksmith read back %ux%u DXGI format %u (%s queue)", frame.width, frame.height,
-								static_cast<unsigned>(frame.format), s->usingRuntimeQueue ? "runtime compatibility" : "verified presentation");
+							HydraHookEngineLogInfo("Locksmith read back %ux%u DXGI format %u (%s queue)", frame.Width, frame.Height,
+								static_cast<unsigned>(frame.Format), s->usingRuntimeQueue ? "runtime compatibility" : "verified presentation");
 						}
 						if (!stop.stop_requested() && (s->automatic.Active() || s->autoRequest))
-							AdvanceAuto(*s, reading, view, frame.timestamp);
+							AdvanceAuto(*s, reading, view, frameTime);
 						if (view && view->learned != s->effectCount)
 						{
 							s->effectCount = view->learned;
@@ -392,7 +409,7 @@ namespace
 									view->learned, view->plateCount * 2, hint.plate + 1, hint.key, hint.selected + 1);
 						}
 						s->view = view;
-						s->hintTime = frame.timestamp;
+						s->hintTime = frameTime;
 					}
 				}
 				else
@@ -449,9 +466,9 @@ namespace
 		}
 		if (!s.initialized || static_cast<IDXGISwapChain*>(s.chain.Get()) != chain)
 			return;
-	ComPtr<ID3D12CommandQueue> observed;
-	if (FAILED(chain->GetDevice(IID_PPV_ARGS(&observed))))
-		observed.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
+		ComPtr<ID3D12CommandQueue> observed;
+		if (FAILED(chain->GetDevice(IID_PPV_ARGS(&observed))))
+			observed.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain));
 		if (s.usingRuntimeQueue)
 		{
 			if (observed.Get() == s.queue.Get())
@@ -475,16 +492,25 @@ namespace
 				}
 			}
 		}
-	else if (observed.Get() != s.queue.Get())
-		return;
-		SampleKeys(s);
-		const auto hr = s.capture.TryCapture();
-		if (FAILED(hr))
-		{
-			StopAuto(s);
-			s.failed = true;
-			s.view.reset();
+		else if (observed.Get() != s.queue.Get())
 			return;
+		SampleKeys(s);
+		const auto now = Clock::now();
+		if (now >= s.nextCapture)
+		{
+			ComPtr<ID3D12Resource> buffer;
+			auto hr = s.chain->GetBuffer(s.chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer));
+			if (SUCCEEDED(hr))
+				hr = HydraHookD3D12ReadbackTrySubmit(s.capture, buffer.Get(), observed.Get());
+			if (FAILED(hr))
+			{
+				StopAuto(s);
+				s.failed = true;
+				s.view.reset();
+				return;
+			}
+			if (hr == S_OK)
+				s.nextCapture = now + 200ms;
 		}
 		if (s.view && Clock::now() - s.hintTime < 800ms)
 			s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active());

@@ -1,6 +1,6 @@
 # HydraHook-Locksmith
 
-Locksmith is a visual assistant for the Gothic 1 Remake lockpicking minigame. It includes an x64 D3D12 overlay and a [command-line lab](../HydraHook-LocksmithLab/) that share a C++23 solver and calibrated screenshot recognition. The [D3D12 capture utility](../../docs/locksmith/frame-capture.md) passed synthetic WARP tests and a live one-shot capture of a Gothic lock.
+Locksmith is a visual assistant for the Gothic 1 Remake lockpicking minigame. It includes an x64 D3D12 overlay and a [command-line lab](../HydraHook-LocksmithLab/) that share a C++23 solver and calibrated screenshot recognition. The [public D3D12 readback API](../../docs/locksmith/frame-capture.md) passed synthetic WARP tests and a live one-shot capture of a Gothic lock.
 
 The solver accepts bounded plate positions, an explicit goal, and a signed offset for every plate in every action. It applies each action atomically and performs breadth-first search in the supplied action order. Results distinguish an unreachable goal, an exhausted budget, cancellation, and invalid input. Callers should replay a successful result with `VerifySolution` before publishing guidance. Tests exercise synthetic movement and a recorded six-plate door. The screenshot reader recovers positions and selection for the recorded 1080p layout. The lab applies an action table only when the caller supplies one for that lock.
 

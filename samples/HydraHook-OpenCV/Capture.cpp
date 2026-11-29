@@ -35,6 +35,9 @@ SOFTWARE.
 
 #include <opencv2/core.hpp>
 
+#include "../common/RgbReadback.h"
+#include <wrl/client.h>
+
 #include <imgui.h>
 #include <imgui_impl_win32.h>
 #include <imgui_impl_dx11.h>
@@ -43,9 +46,11 @@ SOFTWARE.
 
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <cstddef>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <thread>
 
 #ifdef _WIN64
@@ -53,10 +58,12 @@ SOFTWARE.
 #endif
 
 static constexpr UINT CAPTURE_NUM_BUFFERS = 2;
-static constexpr UINT D3D12_NUM_BACK_BUFFERS = DXGI_MAX_SWAP_CHAIN_BUFFERS;
 #ifdef _WIN64
 static constexpr UINT D3D12_SRV_HEAP_SIZE = 64;
 #endif
+
+using Microsoft::WRL::ComPtr;
+using ReadbackClock = std::chrono::steady_clock;
 
 // All per-engine runtime state of this sample. Lives in the engine's custom context memory:
 // allocated and constructed in Capture_SetupCallbacks, destroyed in Capture_PostUnhook.
@@ -76,7 +83,12 @@ struct OpenCVContext
 	struct D3D12State
 	{
 		bool initialized = false;
-		bool skipResizeRebuild = false;
+		bool resizeDeferred = false;
+		bool fenceSignalFailed = false;
+		IDXGISwapChain* chain = nullptr; // Identity only. Never dereferenced or retained.
+		HWND window = nullptr;
+		bool resizeInProgress = false;
+		bool rebuildAfterResize = false;
 		ID3D12Device* pDevice = nullptr;
 		ID3D12CommandQueue* pCommandQueue = nullptr;
 		ID3D12CommandAllocator* pCommandAllocator = nullptr;
@@ -85,16 +97,7 @@ struct OpenCVContext
 		HANDLE hFenceEvent = nullptr;
 		UINT64 fenceLastSignaledValue = 0;
 		ID3D12DescriptorHeap* pRtvDescHeap = nullptr;
-		ID3D12Resource* mainRenderTargetResource[D3D12_NUM_BACK_BUFFERS] = {};
-		D3D12_CPU_DESCRIPTOR_HANDLE mainRenderTargetDescriptor[D3D12_NUM_BACK_BUFFERS] = {};
-		UINT rtvDescriptorSize = 0;
-		UINT numBackBuffers = D3D12_NUM_BACK_BUFFERS;
-		ID3D12Resource* readback[CAPTURE_NUM_BUFFERS] = {};
-		UINT captureWidth = 0;
-		UINT captureHeight = 0;
-		UINT captureRowPitch = 0;
-		UINT frameCounter = 0;
-		UINT64 fenceValueForReadback[CAPTURE_NUM_BUFFERS] = {};
+		D3D12_CPU_DESCRIPTOR_HANDLE renderTarget{};
 		bool imguiInitialized = false;
 		ID3D12DescriptorHeap* pSrvDescHeap = nullptr;
 		UINT srvDescriptorIncrement = 0;
@@ -104,19 +107,25 @@ struct OpenCVContext
 	// Frame hand-off from the render thread to the worker.
 	struct Pending
 	{
-		std::condition_variable cv;
-		std::mutex mutex;
-		int api = 0;
+		std::condition_variable_any cv;
+		std::timed_mutex mutex;
 		cv::Mat d3d11Frame;
-		UINT width = 0;
-		UINT height = 0;
-		UINT64 d3d12FenceValue = 0;
-		ID3D12Resource* d3d12Readback = nullptr;
-		UINT d3d12RowPitch = 0;
+		ComPtr<ID3D12CommandQueue> readbackRequest;
+		D3D12_RESOURCE_DESC sourceDesc{};
+		PHYDRAHOOK_D3D12_READBACK readback = nullptr;
+		UINT64 generation = 0;
+		bool readbackFailed = false;
+		ReadbackClock::time_point retryCreate{};
+		ReadbackClock::time_point retryPoll{};
+		// Only retain the overlay back buffer while its GPU submission is pending.
+		ComPtr<ID3D12Resource> overlaySource;
+		ComPtr<ID3D12Fence> overlayFence;
+		UINT64 overlayFenceValue = 0;
 	};
 
 	std::mutex resultsMutex;
 	PerceptionResults results;
+	bool resultsFromD3D12 = false;
 	PerceptionState perception;
 
 	std::atomic<bool> workerRunning{ false };
@@ -128,6 +137,8 @@ struct OpenCVContext
 
 	std::atomic<bool> showOverlay{ true };
 	KeyToggle overlayToggle;
+	HWND inputHookWindow = nullptr;
+	ReadbackClock::time_point nextInputHookAttempt{};
 
 	D3D11State d3d11;
 	D3D12State d3d12;
@@ -197,9 +208,8 @@ static void D3D11_ReleaseCaptureResources(OpenCVContext& ctx);
 static void D3D12_CleanupOverlayResources(OpenCVContext& ctx);
 static void D3D12_CleanupInitResources(OpenCVContext& ctx);
 static bool D3D12_WaitForGpu(OpenCVContext& ctx, DWORD timeoutMs);
-static bool D3D12_CreateOverlayResources(OpenCVContext& ctx, IDXGISwapChain* pSwapChain);
-static bool D3D12_CreateCaptureResources(OpenCVContext& ctx, UINT width, UINT height, DXGI_FORMAT format);
-static void D3D12_ReleaseCaptureResources(OpenCVContext& ctx);
+static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs,
+	std::chrono::milliseconds pollWait = std::chrono::milliseconds::zero());
 
 static void EvtHydraHookD3D11PrePresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags, PHYDRAHOOK_EVT_PRE_EXTENSION Extension);
 static void EvtHydraHookD3D11PreResizeBuffers(IDXGISwapChain* pSwapChain, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags, PHYDRAHOOK_EVT_PRE_EXTENSION Extension);
@@ -214,112 +224,142 @@ static void Capture_GetResults(OpenCVContext& ctx, PerceptionResults& out)
 	out = ctx.results;
 }
 
+static void Capture_TryHookWindow(OpenCVContext& ctx, HWND window)
+{
+	const auto now = ReadbackClock::now();
+	if (!window || ctx.inputHookWindow == window || now < ctx.nextInputHookAttempt)
+		return;
+	if (Overlay_HookWindowProc(window))
+		ctx.inputHookWindow = window;
+	else
+		ctx.nextInputHookAttempt = now + std::chrono::milliseconds(100);
+}
+
+static bool Capture_DrainWindowHook(OpenCVContext& ctx)
+{
+	if (!Overlay_UnhookWindowProc())
+		return false;
+	ctx.inputHookWindow = nullptr;
+	ctx.nextInputHookAttempt = {};
+	return true;
+}
+
 static void WorkerThreadProc(OpenCVContext* ctx)
 {
+	using namespace std::chrono_literals;
 	auto& pending = ctx->pending;
-#ifdef _WIN64
-	auto& d3d12 = ctx->d3d12;
-#endif
 
 	while (ctx->workerRunning)
 	{
-		int api = 0;
-		UINT64 d3d12FenceVal = 0;
-		ID3D12Resource* pD3D12Readback = nullptr;
-		UINT width = 0, height = 0;
-		UINT rowPitch = 0;
-
+		cv::Mat frame;
+		hydrahook::samples::ReadbackFrame readback;
+		std::optional<UINT64> frameGeneration;
 		{
-			std::unique_lock<std::mutex> lock(pending.mutex);
-			pending.cv.wait(lock, [ctx, &pending] { return !ctx->workerRunning || pending.api != 0; });
+			std::unique_lock lock(pending.mutex);
+			pending.cv.wait(lock, [&]
+			{
+				return !ctx->workerRunning || !pending.d3d11Frame.empty() ||
+					pending.readback || pending.readbackRequest || pending.overlaySource;
+			});
 			if (!ctx->workerRunning)
 				break;
 
-			api = pending.api;
-			width = pending.width;
-			height = pending.height;
-			rowPitch = width * 4;
-			if (api == 12)
-				rowPitch = pending.d3d12RowPitch;
-			pending.api = 0;
-
-			if (api == 12)
+			if (pending.overlaySource && pending.overlayFence->GetCompletedValue() >= pending.overlayFenceValue)
 			{
-				d3d12FenceVal = pending.d3d12FenceValue;
-				pD3D12Readback = pending.d3d12Readback;
-				// Ownership of the AddRef taken by the render thread moves to this iteration.
-				pending.d3d12Readback = nullptr;
+				pending.overlaySource.Reset();
+				pending.overlayFence.Reset();
 			}
-		}
-
-		if (width == 0 || height == 0)
-		{
-			if (pD3D12Readback)
-				pD3D12Readback->Release();
-			continue;
-		}
-
-		cv::Mat frame;
-
-		if (api == 11)
-		{
+			if (!pending.d3d11Frame.empty())
+				frame = std::move(pending.d3d11Frame);
+			else if (pending.readbackRequest && ReadbackClock::now() >= pending.retryCreate)
 			{
-				std::lock_guard<std::mutex> lock(pending.mutex);
-				if (!pending.d3d11Frame.empty())
+				const auto queue = pending.readbackRequest;
+				const auto desc = pending.sourceDesc;
+				const auto generation = pending.generation;
+				lock.unlock();
+				PHYDRAHOOK_D3D12_READBACK candidate = nullptr;
+				const HRESULT hr = HydraHookD3D12ReadbackCreate(queue.Get(), &desc, &candidate);
+				lock.lock();
+				if (generation != pending.generation || !ctx->workerRunning)
 				{
-					frame = pending.d3d11Frame;
-					pending.d3d11Frame.release();
+					lock.unlock();
+					HydraHookD3D12ReadbackDestroy(&candidate, 0);
+					continue;
 				}
-			}
-		}
-#ifdef _WIN64
-		else if (api == 12 && pD3D12Readback && d3d12.pFence && d3d12.hFenceEvent)
-		{
-			d3d12.pFence->SetEventOnCompletion(d3d12FenceVal, d3d12.hFenceEvent);
-			while (ctx->workerRunning && WaitForSingleObject(d3d12.hFenceEvent, 200) == WAIT_TIMEOUT)
-				;
-			if (!ctx->workerRunning)
-			{
-				pD3D12Readback->Release();
+				if (hr == E_OUTOFMEMORY)
+					pending.retryCreate = ReadbackClock::now() + 250ms;
+				else
+				{
+					pending.readbackRequest.Reset();
+					pending.readback = candidate;
+					pending.readbackFailed = FAILED(hr);
+					if (FAILED(hr))
+						HydraHookEngineLogError("HydraHook-OpenCV: D3D12 readback creation failed (0x%08X)", static_cast<unsigned>(hr));
+				}
 				continue;
 			}
-
-			const UINT rp = (rowPitch != 0) ? rowPitch : (width * 4);
-			const SIZE_T readSize = (SIZE_T)height * (SIZE_T)rp;
-			D3D12_RANGE readRange = { 0, readSize };
-			void* pData = nullptr;
-			if (SUCCEEDED(pD3D12Readback->Map(0, &readRange, &pData)))
+			else
 			{
-				frame.create((int)height, (int)width, CV_8UC3);
-				for (UINT y = 0; y < height; y++)
+				if (pending.readback && pending.readbackFailed)
+					HydraHookD3D12ReadbackDestroy(&pending.readback, 0);
+				else if (pending.readback && ReadbackClock::now() >= pending.retryPoll)
 				{
-					const uint8_t* src = (const uint8_t*)pData + y * rp;
-					uint8_t* dst = frame.ptr((int)y);
-					for (UINT x = 0; x < width; x++)
+					const HRESULT hr = HydraHookD3D12ReadbackTryReadLatest(pending.readback, &readback);
+					if (hr == S_OK)
+						frameGeneration = pending.generation;
+					else if (hr == E_OUTOFMEMORY)
+						pending.retryPoll = ReadbackClock::now() + 100ms;
+					else if (FAILED(hr))
 					{
-						dst[x * 3 + 0] = src[x * 4 + 2];
-						dst[x * 3 + 1] = src[x * 4 + 1];
-						dst[x * 3 + 2] = src[x * 4 + 0];
+						pending.readbackFailed = true;
+						HydraHookEngineLogError("HydraHook-OpenCV: D3D12 readback failed (0x%08X)", static_cast<unsigned>(hr));
 					}
 				}
-				pD3D12Readback->Unmap(0, nullptr);
+				if (!readback.Pixels)
+				{
+					pending.cv.wait_for(lock, 4ms);
+					continue;
+				}
 			}
-			pD3D12Readback->Release();
 		}
-#endif
-		else if (pD3D12Readback)
+		if (frameGeneration)
 		{
-			pD3D12Readback->Release();
-		}
-		if (!frame.empty())
-		{
-			PerceptionResults out;
-			RunPerceptionPipeline(ctx->perception, frame, out);
+			try
 			{
-				std::lock_guard<std::mutex> lock(ctx->resultsMutex);
-				ctx->results = out;
+				frame.create(static_cast<int>(readback.Height), static_cast<int>(readback.Width), CV_8UC3);
+				hydrahook::samples::CopyRgb8(readback, frame.data, frame.step[0], true);
+			}
+			catch (const std::bad_alloc&)
+			{
+				frame.release();
+			}
+			catch (const cv::Exception&)
+			{
+				frame.release();
+			}
+			if (frame.empty())
+			{
+				std::lock_guard lock(pending.mutex);
+				if (*frameGeneration == pending.generation)
+					pending.retryPoll = ReadbackClock::now() + 100ms;
+				continue;
 			}
 		}
+		if (frame.empty())
+			continue;
+
+		PerceptionResults out;
+		RunPerceptionPipeline(ctx->perception, frame, out);
+		std::unique_lock lock(pending.mutex, std::defer_lock);
+		if (frameGeneration)
+		{
+			lock.lock();
+			if (*frameGeneration != pending.generation)
+				continue;
+		}
+		std::lock_guard resultsLock(ctx->resultsMutex);
+		ctx->results = std::move(out);
+		ctx->resultsFromD3D12 = frameGeneration.has_value();
 	}
 }
 
@@ -450,14 +490,8 @@ void Capture_PreUnhook(PHYDRAHOOK_ENGINE EngineHandle)
 
 	ctx->workerRunning = false;
 	{
-		std::lock_guard<std::mutex> lock(ctx->pending.mutex);
-		ctx->pending.api = 0;
+		std::lock_guard lock(ctx->pending.mutex);
 		ctx->pending.d3d11Frame.release();
-		if (ctx->pending.d3d12Readback)
-		{
-			ctx->pending.d3d12Readback->Release();
-			ctx->pending.d3d12Readback = nullptr;
-		}
 	}
 	ctx->pending.cv.notify_all();
 	if (ctx->workerThread.joinable())
@@ -469,8 +503,8 @@ void Capture_PreUnhook(PHYDRAHOOK_ENGINE EngineHandle)
 // drained, the GPU is not idle or D3D12 resources remain.
 static bool Capture_ReleaseResourcesLocked(OpenCVContext& ctx)
 {
-	const bool windowDrained = Overlay_UnhookWindowProc();
-	const bool gpuIdle = D3D12_WaitForGpu(ctx, 2000);
+	const bool windowDrained = Capture_DrainWindowHook(ctx);
+	const bool gpuIdle = D3D12_WaitForGpu(ctx, 2000) && D3D12_CloseReadback(ctx, 2000);
 	if (!windowDrained || !gpuIdle)
 	{
 		HydraHookEngineLogError(
@@ -506,11 +540,6 @@ static bool Capture_ReleaseResourcesLocked(OpenCVContext& ctx)
 	D3D11_ReleaseCaptureResources(ctx);
 	D3D12_CleanupInitResources(ctx);
 
-	if (ctx.d3d12.pDevice)
-	{
-		HydraHookEngineLogError("HydraHook-OpenCV: D3D12 resources remain allocated; keeping context alive");
-		return false;
-	}
 	return true;
 }
 
@@ -683,10 +712,10 @@ static void EvtHydraHookD3D11PrePresent(
 		ImGui::StyleColorsDark();
 		ImGui_ImplWin32_Init(sd.OutputWindow);
 		ImGui_ImplDX11_Init(pDevice, pContext);
-		Overlay_HookWindowProc(sd.OutputWindow);
 		d.imguiInitialized = true;
 		HydraHookEngineLogInfo("HydraHook-OpenCV: ImGui D3D11 initialized");
 	}
+	Capture_TryHookWindow(ctx, sd.OutputWindow);
 
 	if (d.captureWidth != width || d.captureHeight != height)
 	{
@@ -742,11 +771,8 @@ static void EvtHydraHookD3D11PrePresent(
 				}
 				pContext->Unmap(d.staging[prevIdx], 0);
 				{
-					std::lock_guard<std::mutex> lock(ctx.pending.mutex);
+					std::lock_guard lock(ctx.pending.mutex);
 					ctx.pending.d3d11Frame = frame;
-					ctx.pending.api = 11;
-					ctx.pending.width = d.captureWidth;
-					ctx.pending.height = d.captureHeight;
 				}
 				ctx.pending.cv.notify_one();
 			}
@@ -841,14 +867,6 @@ static void EvtHydraHookD3D11PostResizeBuffers(
 static void D3D12_CleanupOverlayResources(OpenCVContext& ctx)
 {
 	auto& d = ctx.d3d12;
-	for (UINT i = 0; i < d.numBackBuffers; i++)
-	{
-		if (d.mainRenderTargetResource[i])
-		{
-			d.mainRenderTargetResource[i]->Release();
-			d.mainRenderTargetResource[i] = nullptr;
-		}
-	}
 	if (d.pRtvDescHeap)
 	{
 		d.pRtvDescHeap->Release();
@@ -856,193 +874,115 @@ static void D3D12_CleanupOverlayResources(OpenCVContext& ctx)
 	}
 }
 
-static void D3D12_ReleaseCaptureResources(OpenCVContext& ctx)
+static bool D3D12_CloseReadback(OpenCVContext& ctx, DWORD timeoutMs, std::chrono::milliseconds pollWait)
 {
-	auto& d = ctx.d3d12;
-	for (UINT i = 0; i < CAPTURE_NUM_BUFFERS; i++)
+	auto& pending = ctx.pending;
+	std::unique_lock lock(pending.mutex, std::defer_lock);
+	if (timeoutMs == 0)
 	{
-		if (d.readback[i])
-		{
-			d.readback[i]->Release();
-			d.readback[i] = nullptr;
-		}
-	}
-	d.captureWidth = 0;
-	d.captureHeight = 0;
-}
-
-static void D3D12_ReleaseDeferredResizeResources(OpenCVContext& ctx)
-{
-#ifdef _WIN64
-	if (ctx.d3d12.imguiInitialized)
-	{
-		ImGui_ImplDX12_InvalidateDeviceObjects();
-		ctx.d3d12.imguiInitialized = false;
-	}
-	ctx.d3d12.srvDescriptorCount = 0;
-#endif
-	D3D12_CleanupOverlayResources(ctx);
-	D3D12_ReleaseCaptureResources(ctx);
-}
-
-static bool D3D12_CreateCaptureResources(OpenCVContext& ctx, UINT width, UINT height, DXGI_FORMAT format)
-{
-	auto& d = ctx.d3d12;
-	D3D12_ReleaseCaptureResources(ctx);
-	if (!d.pDevice)
-		return false;
-
-	D3D12_RESOURCE_DESC texDesc = {};
-	texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	texDesc.Alignment = 0;
-	texDesc.Width = width;
-	texDesc.Height = height;
-	texDesc.DepthOrArraySize = 1;
-	texDesc.MipLevels = 1;
-	texDesc.Format = format;
-	texDesc.SampleDesc.Count = 1;
-	texDesc.SampleDesc.Quality = 0;
-	texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	texDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-
-	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-	UINT64 rowSize = 0;
-	UINT64 totalBytes = 0;
-	d.pDevice->GetCopyableFootprints(&texDesc, 0, 1, 0, &footprint, nullptr, &rowSize, &totalBytes);
-
-	D3D12_HEAP_PROPERTIES heapProps = {};
-	heapProps.Type = D3D12_HEAP_TYPE_READBACK;
-	heapProps.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-	heapProps.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-
-	D3D12_RESOURCE_DESC resDesc = {};
-	resDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	resDesc.Alignment = 0;
-	resDesc.Width = totalBytes;
-	resDesc.Height = 1;
-	resDesc.DepthOrArraySize = 1;
-	resDesc.MipLevels = 1;
-	resDesc.Format = DXGI_FORMAT_UNKNOWN;
-	resDesc.SampleDesc.Count = 1;
-	resDesc.SampleDesc.Quality = 0;
-	resDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-	resDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-
-	for (UINT i = 0; i < CAPTURE_NUM_BUFFERS; i++)
-	{
-		HRESULT hr = d.pDevice->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &resDesc,
-			D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&d.readback[i]));
-		if (FAILED(hr) || !d.readback[i])
-		{
-			HydraHookEngineLogError("HydraHook-OpenCV: D3D12 CreateCommittedResource readback[%u] failed (hr=0x%08X)", (unsigned)i, (unsigned)hr);
-			D3D12_ReleaseCaptureResources(ctx);
+		const bool acquired = pollWait == std::chrono::milliseconds::zero()
+			? lock.try_lock() : lock.try_lock_for(pollWait);
+		if (!acquired)
 			return false;
-		}
 	}
+	else
+		lock.lock();
 
-	d.captureWidth = width;
-	d.captureHeight = height;
-	d.captureRowPitch = (UINT)footprint.Footprint.RowPitch;
-	// Fresh readbacks: the first Present of this generation copies without publishing.
-	d.frameCounter = 0;
+	if (FAILED(HydraHookD3D12ReadbackDestroy(&pending.readback, timeoutMs)))
+		return false;
+	++pending.generation;
+	pending.readbackRequest.Reset();
+	pending.readbackFailed = false;
+	pending.retryCreate = {};
+	pending.retryPoll = {};
+	// The caller has already drained overlay work.
+	pending.overlaySource.Reset();
+	pending.overlayFence.Reset();
+	std::lock_guard resultsLock(ctx.resultsMutex);
+	if (ctx.resultsFromD3D12)
+	{
+		ctx.results = {};
+		ctx.resultsFromD3D12 = false;
+	}
 	return true;
+}
+
+static bool D3D12_SignalOverlay(OpenCVContext::D3D12State& d)
+{
+	const UINT64 next = d.fenceLastSignaledValue + 1;
+	d.fenceSignalFailed = FAILED(d.pCommandQueue->Signal(d.pFence, next));
+	if (!d.fenceSignalFailed)
+		d.fenceLastSignaledValue = next;
+	return !d.fenceSignalFailed;
 }
 
 static bool D3D12_WaitForGpu(OpenCVContext& ctx, DWORD timeoutMs)
 {
 	auto& d = ctx.d3d12;
-	if (!d.pFence || !d.hFenceEvent || d.fenceLastSignaledValue == 0)
+	if (!d.pFence || !d.hFenceEvent)
+		return true;
+	if (d.fenceSignalFailed && !D3D12_SignalOverlay(d))
+		return d.pFence->GetCompletedValue() == UINT64_MAX;
+	if (d.fenceLastSignaledValue == 0)
 		return true;
 
 	const UINT64 fence = d.fenceLastSignaledValue;
 	const UINT64 completed = d.pFence->GetCompletedValue();
 	if (completed == UINT64_MAX)
-		return false;
+		return true;
 	if (completed >= fence)
 		return true;
+	if (!timeoutMs)
+		return false;
 	if (FAILED(d.pFence->SetEventOnCompletion(fence, d.hFenceEvent)))
 	{
 		const UINT64 afterFail = d.pFence->GetCompletedValue();
-		return afterFail != UINT64_MAX && afterFail >= fence;
+		return afterFail >= fence;
 	}
 
 	const DWORD wait = WaitForSingleObject(d.hFenceEvent, timeoutMs);
 	const UINT64 after = d.pFence->GetCompletedValue();
-	return wait == WAIT_OBJECT_0 && after != UINT64_MAX && after >= fence;
+	return after == UINT64_MAX || (wait == WAIT_OBJECT_0 && after >= fence);
 }
 
 static void D3D12_CleanupInitResources(OpenCVContext& ctx)
 {
 	auto& d = ctx.d3d12;
-	if (!D3D12_WaitForGpu(ctx, 2000))
+#ifdef _WIN64
+	if (d.imguiInitialized)
 	{
-		HydraHookEngineLogError("HydraHook-OpenCV: GPU wait timed out; D3D12 resources left allocated");
-		return;
+		ImGui_ImplDX12_Shutdown();
+		ImGui_ImplWin32_Shutdown();
+		ImGui::DestroyContext();
+		d.imguiInitialized = false;
 	}
+#endif
 	D3D12_CleanupOverlayResources(ctx);
-	D3D12_ReleaseCaptureResources(ctx);
 	if (d.pSrvDescHeap) { d.pSrvDescHeap->Release(); d.pSrvDescHeap = nullptr; }
 	if (d.hFenceEvent) { CloseHandle(d.hFenceEvent); d.hFenceEvent = nullptr; }
 	if (d.pFence) { d.pFence->Release(); d.pFence = nullptr; }
-	// A replacement fence starts at 0; a stale value would make the next cleanup wait forever.
 	d.fenceLastSignaledValue = 0;
-	d.skipResizeRebuild = false; // The deferred resize state referred to the resources just released.
+	d.resizeDeferred = false;
+	d.resizeInProgress = false;
+	d.rebuildAfterResize = false;
+	d.fenceSignalFailed = false;
+	d.initialized = false;
+	d.chain = nullptr;
+	d.window = nullptr;
+	d.srvDescriptorCount = 0;
 	if (d.pCommandList) { d.pCommandList->Release(); d.pCommandList = nullptr; }
 	if (d.pCommandAllocator) { d.pCommandAllocator->Release(); d.pCommandAllocator = nullptr; }
 	if (d.pCommandQueue) { d.pCommandQueue->Release(); d.pCommandQueue = nullptr; }
 	if (d.pDevice) { d.pDevice->Release(); d.pDevice = nullptr; }
 }
 
-static bool D3D12_CreateOverlayResources(OpenCVContext& ctx, IDXGISwapChain* pSwapChain)
+static bool D3D12_CreateCommandList(OpenCVContext::D3D12State& d)
 {
-	auto& d = ctx.d3d12;
-	// A resize can reach a revived context before the next Present has created the device.
-	if (!d.pDevice)
+	ComPtr<ID3D12GraphicsCommandList> list;
+	if (FAILED(d.pDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, d.pCommandAllocator,
+		nullptr, IID_PPV_ARGS(&list))) || FAILED(list->Close()))
 		return false;
-	ID3D12Resource* pBackBuffer = nullptr;
-	if (FAILED(D3D12_BACKBUFFER_FROM_SWAPCHAIN(pSwapChain, &pBackBuffer, 0)))
-	{
-		HydraHookEngineLogError("HydraHook-OpenCV: Couldn't get D3D12 back buffer from swapchain");
-		return false;
-	}
-
-	DXGI_SWAP_CHAIN_DESC sd;
-	pSwapChain->GetDesc(&sd);
-	d.numBackBuffers = sd.BufferCount;
-	if (d.numBackBuffers > D3D12_NUM_BACK_BUFFERS)
-		d.numBackBuffers = D3D12_NUM_BACK_BUFFERS;
-
-	D3D12_DESCRIPTOR_HEAP_DESC rtvDesc = {};
-	rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-	rtvDesc.NumDescriptors = d.numBackBuffers;
-	rtvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-	rtvDesc.NodeMask = 1;
-	if (FAILED(d.pDevice->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&d.pRtvDescHeap))))
-	{
-		pBackBuffer->Release();
-		HydraHookEngineLogError("HydraHook-OpenCV: Couldn't create D3D12 RTV descriptor heap");
-		return false;
-	}
-
-	d.rtvDescriptorSize = d.pDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-	D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = d.pRtvDescHeap->GetCPUDescriptorHandleForHeapStart();
-
-	for (UINT i = 0; i < d.numBackBuffers; i++)
-	{
-		ID3D12Resource* pBuffer = nullptr;
-		if (FAILED(pSwapChain->GetBuffer(i, IID_PPV_ARGS(&pBuffer))))
-		{
-			D3D12_CleanupOverlayResources(ctx);
-			pBackBuffer->Release();
-			HydraHookEngineLogError("HydraHook-OpenCV: Couldn't get swap chain buffer %u", i);
-			return false;
-		}
-		d.pDevice->CreateRenderTargetView(pBuffer, nullptr, rtvHandle);
-		d.mainRenderTargetResource[i] = pBuffer;
-		d.mainRenderTargetDescriptor[i] = rtvHandle;
-		rtvHandle.ptr += d.rtvDescriptorSize;
-	}
-	pBackBuffer->Release();
+	d.pCommandList = list.Detach();
 	return true;
 }
 
@@ -1089,7 +1029,8 @@ static void EvtHydraHookD3D12PrePresent(
 )
 {
 	(void)SyncInterval;
-	(void)Flags;
+	if (Flags & DXGI_PRESENT_TEST)
+		return;
 
 	OpenCVContext* pCtx = ContextFromExtension(Extension);
 	if (!pCtx)
@@ -1098,7 +1039,33 @@ static void EvtHydraHookD3D12PrePresent(
 	auto& d = ctx.d3d12;
 
 	RenderGate gate(ctx);
-	if (!gate.allow)
+	if (!gate.allow || d.resizeInProgress)
+		return;
+
+	DXGI_SWAP_CHAIN_DESC sd{};
+	if (FAILED(pSwapChain->GetDesc(&sd)) || (d.window && d.window != sd.OutputWindow))
+		return;
+	ComPtr<IDXGISwapChain3> chain;
+	if (FAILED(pSwapChain->QueryInterface(IID_PPV_ARGS(&chain))))
+		return;
+	ComPtr<ID3D12CommandQueue> currentQueue;
+	currentQueue.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(pSwapChain));
+	if (!currentQueue)
+		return;
+
+	if (d.resizeDeferred || d.rebuildAfterResize || (d.chain && d.chain != pSwapChain))
+	{
+		if (!D3D12_WaitForGpu(ctx, 0) || !D3D12_CloseReadback(ctx, 0))
+			return;
+		if (d.rebuildAfterResize || d.chain != pSwapChain)
+		{
+			if (d.imguiInitialized && !Capture_DrainWindowHook(ctx))
+				return;
+			D3D12_CleanupInitResources(ctx);
+		}
+		d.resizeDeferred = false;
+	}
+	if (d.initialized && currentQueue.Get() != d.pCommandQueue)
 		return;
 
 	if (!d.initialized)
@@ -1111,13 +1078,7 @@ static void EvtHydraHookD3D12PrePresent(
 			return;
 		}
 
-		d.pCommandQueue = HydraHookEngineGetD3D12CommandQueue(pSwapChain);
-		if (!d.pCommandQueue)
-		{
-			HydraHookEngineLogInfo("HydraHook-OpenCV: D3D12 command queue not yet captured (mid-process injection); will retry next frame");
-			D3D12_CleanupInitResources(ctx);
-			return;
-		}
+		currentQueue.CopyTo(&d.pCommandQueue);
 
 		if (FAILED(d.pDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&d.pCommandAllocator))))
 		{
@@ -1126,8 +1087,7 @@ static void EvtHydraHookD3D12PrePresent(
 			return;
 		}
 
-		if (FAILED(d.pDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, d.pCommandAllocator, nullptr, IID_PPV_ARGS(&d.pCommandList))) ||
-			FAILED(d.pCommandList->Close()))
+		if (!D3D12_CreateCommandList(d))
 		{
 			HydraHookEngineLogError("HydraHook-OpenCV: Couldn't create D3D12 command list");
 			D3D12_CleanupInitResources(ctx);
@@ -1149,11 +1109,16 @@ static void EvtHydraHookD3D12PrePresent(
 			return;
 		}
 
-		if (!D3D12_CreateOverlayResources(ctx, pSwapChain))
+		D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
+		rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+		rtvDesc.NumDescriptors = 1;
+		rtvDesc.NodeMask = 1;
+		if (FAILED(d.pDevice->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&d.pRtvDescHeap))))
 		{
 			D3D12_CleanupInitResources(ctx);
 			return;
 		}
+		d.renderTarget = d.pRtvDescHeap->GetCPUDescriptorHandleForHeapStart();
 
 #ifdef _WIN64
 		D3D12_DESCRIPTOR_HEAP_DESC srvDesc = {};
@@ -1170,43 +1135,37 @@ static void EvtHydraHookD3D12PrePresent(
 #endif
 
 		HydraHookEngineLogInfo("HydraHook-OpenCV: D3D12 initialized");
+		d.chain = pSwapChain;
+		d.window = sd.OutputWindow;
 		d.initialized = true;
 	}
 
-	if (!d.initialized)
+	ComPtr<ID3D12Resource> backBuffer;
+	if (FAILED(chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&backBuffer))))
 		return;
-
-	DXGI_SWAP_CHAIN_DESC sd = {};
-	pSwapChain->GetDesc(&sd);
-	const UINT width = sd.BufferDesc.Width;
-	const UINT height = sd.BufferDesc.Height;
-
-	if (d.skipResizeRebuild)
+	const auto sourceDesc = backBuffer->GetDesc();
 	{
-		const UINT64 completed = d.pFence ? d.pFence->GetCompletedValue() : UINT64_MAX;
-		if (completed == UINT64_MAX || completed < d.fenceLastSignaledValue)
-			return;
-
-		D3D12_ReleaseDeferredResizeResources(ctx);
-		if (!D3D12_CreateOverlayResources(ctx, pSwapChain))
+		auto& pending = ctx.pending;
+		std::unique_lock lock(pending.mutex, std::try_to_lock);
+		if (lock.owns_lock() && !pending.readbackFailed)
 		{
-			HydraHookEngineLogError("HydraHook-OpenCV: D3D12_CreateOverlayResources failed after deferred resize");
-			return;
+			if (pending.readback)
+			{
+				const HRESULT hr = HydraHookD3D12ReadbackTrySubmit(pending.readback, backBuffer.Get(), currentQueue.Get());
+				if (FAILED(hr))
+				{
+					pending.readbackFailed = true;
+					HydraHookEngineLogError("HydraHook-OpenCV: D3D12 capture submission failed (0x%08X)",
+						static_cast<unsigned>(hr));
+				}
+			}
+			else if (!pending.readbackRequest)
+			{
+				pending.sourceDesc = sourceDesc;
+				pending.readbackRequest = currentQueue;
+				pending.cv.notify_one();
+			}
 		}
-#ifdef _WIN64
-		if (d.pDevice && d.pSrvDescHeap)
-		{
-			ImGui_ImplDX12_CreateDeviceObjects();
-			d.imguiInitialized = true;
-		}
-#endif
-		d.skipResizeRebuild = false;
-	}
-
-	if (d.captureWidth != width || d.captureHeight != height)
-	{
-		if (!D3D12_CreateCaptureResources(ctx, width, height, sd.BufferDesc.Format))
-			return;
 	}
 
 #ifdef _WIN64
@@ -1233,69 +1192,26 @@ static void EvtHydraHookD3D12PrePresent(
 			HydraHookEngineLogError("HydraHook-OpenCV: ImGui_ImplDX12_Init failed");
 			return;
 		}
-		Overlay_HookWindowProc(sd.OutputWindow);
 		d.imguiInitialized = true;
 		HydraHookEngineLogInfo("HydraHook-OpenCV: ImGui D3D12 initialized");
 	}
+	Capture_TryHookWindow(ctx, sd.OutputWindow);
 #endif
 
-	ID3D12CommandQueue* currentQueue = HydraHookEngineGetD3D12CommandQueue(pSwapChain);
-	const bool sameQueue = currentQueue == d.pCommandQueue;
-	if (currentQueue)
-		currentQueue->Release();
-	if (!sameQueue)
+	if (!D3D12_WaitForGpu(ctx, 0) || FAILED(d.pDevice->GetDeviceRemovedReason()))
+		return;
+	if (!d.pCommandList && !D3D12_CreateCommandList(d))
+		return;
+	if (FAILED(d.pCommandAllocator->Reset()) || FAILED(d.pCommandList->Reset(d.pCommandAllocator, nullptr)))
 		return;
 
-	UINT backBufferIdx = 0;
-	IDXGISwapChain3* pSwapChain3 = nullptr;
-	if (SUCCEEDED(pSwapChain->QueryInterface(IID_PPV_ARGS(&pSwapChain3))))
-	{
-		backBufferIdx = pSwapChain3->GetCurrentBackBufferIndex();
-		pSwapChain3->Release();
-	}
-	if (backBufferIdx >= d.numBackBuffers)
-		backBufferIdx = 0;
-
-	ID3D12Resource* pBackBufferRes = d.mainRenderTargetResource[backBufferIdx];
-
-	d.pCommandAllocator->Reset();
-	d.pCommandList->Reset(d.pCommandAllocator, nullptr);
-
-	D3D12_RESOURCE_BARRIER barrier = {};
+	d.pDevice->CreateRenderTargetView(backBuffer.Get(), nullptr, d.renderTarget);
+	D3D12_RESOURCE_BARRIER barrier{};
 	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-	barrier.Transition.pResource = pBackBufferRes;
-	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	barrier.Transition = {backBuffer.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+		D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
 	d.pCommandList->ResourceBarrier(1, &barrier);
-
-	const UINT bufIdx = d.frameCounter % CAPTURE_NUM_BUFFERS;
-
-	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-	UINT numRows = 0;
-	UINT64 rowSize = 0;
-	UINT64 totalBytes = 0;
-	const D3D12_RESOURCE_DESC backBufferDesc = pBackBufferRes->GetDesc();
-	d.pDevice->GetCopyableFootprints(&backBufferDesc, 0, 1, 0, &footprint, &numRows, &rowSize, &totalBytes);
-
-	D3D12_TEXTURE_COPY_LOCATION srcLoc = {};
-	srcLoc.pResource = pBackBufferRes;
-	srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-	srcLoc.SubresourceIndex = 0;
-
-	D3D12_TEXTURE_COPY_LOCATION dstLoc = {};
-	dstLoc.pResource = d.readback[bufIdx];
-	dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-	dstLoc.PlacedFootprint = footprint;
-
-	d.pCommandList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
-
-	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
-	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	d.pCommandList->ResourceBarrier(1, &barrier);
-
-	d.pCommandList->OMSetRenderTargets(1, &d.mainRenderTargetDescriptor[backBufferIdx], FALSE, nullptr);
+	d.pCommandList->OMSetRenderTargets(1, &d.renderTarget, FALSE, nullptr);
 
 	bool showOverlay = ctx.showOverlay;
 	Overlay_ToggleState(ctx.overlayToggle, VK_F12, showOverlay);
@@ -1311,7 +1227,7 @@ static void EvtHydraHookD3D12PrePresent(
 
 		PerceptionResults res;
 		Capture_GetResults(ctx, res);
-		Overlay_Render((float)width, (float)height, res);
+		Overlay_Render(static_cast<float>(sourceDesc.Width), static_cast<float>(sourceDesc.Height), res);
 		Overlay_DrawDebugHUD(res);
 
 		ImGui::Render();
@@ -1322,37 +1238,25 @@ static void EvtHydraHookD3D12PrePresent(
 	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
 	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
 	d.pCommandList->ResourceBarrier(1, &barrier);
-	d.pCommandList->Close();
-
-	d.pCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList* const*)&d.pCommandList);
-	d.fenceLastSignaledValue++;
-	d.pCommandQueue->Signal(d.pFence, d.fenceLastSignaledValue);
-
-	if (d.frameCounter >= 1)
+	if (FAILED(d.pCommandList->Close()))
 	{
-		const UINT prevIdx = (d.frameCounter - 1) % CAPTURE_NUM_BUFFERS;
-		{
-			std::lock_guard<std::mutex> lock(ctx.pending.mutex);
-			// Pre-unhook clears the slot under this lock after stopping the worker. Publishing
-			// after that point would leave a reference nobody releases.
-			if (ctx.workerRunning)
-			{
-				// A readback the worker has not picked up yet is superseded; drop its reference.
-				if (ctx.pending.d3d12Readback)
-					ctx.pending.d3d12Readback->Release();
-				ctx.pending.api = 12;
-				ctx.pending.d3d12FenceValue = d.fenceValueForReadback[prevIdx];
-				ctx.pending.d3d12Readback = d.readback[prevIdx];
-				if (ctx.pending.d3d12Readback) ctx.pending.d3d12Readback->AddRef();
-				ctx.pending.d3d12RowPitch = d.captureRowPitch;
-				ctx.pending.width = d.captureWidth;
-				ctx.pending.height = d.captureHeight;
-			}
-		}
-		ctx.pending.cv.notify_one();
+		// A failed Close permanently invalidates this list. No work used it.
+		d.pCommandList->Release();
+		d.pCommandList = nullptr;
+		return;
 	}
-	d.fenceValueForReadback[bufIdx] = d.fenceLastSignaledValue;
-	d.frameCounter++;
+
+	auto& pending = ctx.pending;
+	std::unique_lock lock(pending.mutex, std::try_to_lock);
+	if (!lock.owns_lock())
+		return;
+	pending.overlaySource = std::move(backBuffer);
+	pending.overlayFence = d.pFence;
+	pending.overlayFenceValue = d.fenceLastSignaledValue + 1;
+	ID3D12CommandList* lists[]{d.pCommandList};
+	d.pCommandQueue->ExecuteCommandLists(1, lists);
+	D3D12_SignalOverlay(d);
+	pending.cv.notify_one();
 }
 
 static void EvtHydraHookD3D12PreResizeBuffers(
@@ -1365,7 +1269,6 @@ static void EvtHydraHookD3D12PreResizeBuffers(
 	PHYDRAHOOK_EVT_PRE_EXTENSION Extension
 )
 {
-	(void)pSwapChain;
 	(void)BufferCount;
 	(void)Width;
 	(void)Height;
@@ -1378,17 +1281,21 @@ static void EvtHydraHookD3D12PreResizeBuffers(
 	OpenCVContext& ctx = *pCtx;
 
 	RenderGate gate(ctx);
-	if (!gate.allow)
+	if (!gate.allow || ctx.d3d12.chain != pSwapChain)
 		return;
 
-	if (!D3D12_WaitForGpu(ctx, 2000))
+	// Give a CPU poll a short chance to release the session lock. GPU work
+	// still uses a zero-timeout check and can defer the host resize.
+	if (!D3D12_WaitForGpu(ctx, 0) || !D3D12_CloseReadback(ctx, 0, std::chrono::milliseconds(5)))
 	{
-		ctx.d3d12.skipResizeRebuild = true;
-		HydraHookEngineLogError("HydraHook-OpenCV: resize GPU wait failed; overlay resources left allocated");
+		ctx.d3d12.resizeDeferred = true;
+		HydraHookEngineDeferD3D12Resize(Extension);
+		HydraHookEngineLogError("HydraHook-OpenCV: deferred resize while GPU work drains");
 		return;
 	}
-	ctx.d3d12.skipResizeRebuild = false;
-	D3D12_ReleaseDeferredResizeResources(ctx);
+	ctx.d3d12.resizeDeferred = false;
+	ctx.d3d12.resizeInProgress = true;
+	ctx.d3d12.rebuildAfterResize = true;
 }
 
 static void EvtHydraHookD3D12PostResizeBuffers(
@@ -1414,18 +1321,8 @@ static void EvtHydraHookD3D12PostResizeBuffers(
 	auto& d = ctx.d3d12;
 
 	RenderGate gate(ctx);
-	if (!gate.allow || d.skipResizeRebuild)
-		return;
-
-	if (!D3D12_CreateOverlayResources(ctx, pSwapChain))
-		HydraHookEngineLogError("HydraHook-OpenCV: D3D12_CreateOverlayResources failed after resize");
-#ifdef _WIN64
-	if (d.imguiInitialized == false && d.pDevice && d.pSrvDescHeap)
-	{
-		ImGui_ImplDX12_CreateDeviceObjects();
-		d.imguiInitialized = true;
-	}
-#endif
+	if (gate.allow && d.chain == pSwapChain)
+		d.resizeInProgress = false;
 }
 
 #pragma endregion
