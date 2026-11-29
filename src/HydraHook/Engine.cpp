@@ -140,7 +140,7 @@ namespace
 	{
 		g_hookDestructorDetachSuppressed = true;
 		HydraHookPinWorkerModule();
-		if (logger)
+		if (logger && !std::dynamic_pointer_cast<spdlog::async_logger>(logger))
 			logger->warn("{}", reason);
 		return HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE;
 	}
@@ -432,8 +432,7 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 			return HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE;
 	}
 
-	auto base = spdlog::get("HYDRAHOOK");
-	auto logger = base ? base->clone("api") : nullptr;
+	auto logger = HydraHookCloneRegisteredLogger("api", explicitUnload);
 
 	{
 		// Unhook holds this lock for its worker wait. Blocking here would wait
@@ -1055,11 +1054,13 @@ void HydraHookLoggingDisableAsync()
 	pool.reset();
 }
 
-std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel)
+std::shared_ptr<spdlog::logger> HydraHookCloneRegisteredLogger(const char* channel, bool allowAsync)
 {
 	SrwSharedLock lock(&g_hostLoggerLock);
 	auto base = spdlog::get("HYDRAHOOK");
 	if (!base)
+		return nullptr;
+	if (!allowAsync && std::dynamic_pointer_cast<spdlog::async_logger>(base))
 		return nullptr;
 	return channel ? base->clone(channel) : base;
 }

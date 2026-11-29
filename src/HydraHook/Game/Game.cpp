@@ -347,7 +347,8 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		break;
 	}
 
-	auto logger = HydraHookCloneRegisteredLogger(logChannel);
+	auto logger = HydraHookCloneRegisteredLogger(logChannel,
+		origin != ShutdownOrigin::DllMainProcessDetach);
 	if (logger)
 		logger->info(logMessage);
 
