@@ -1,5 +1,6 @@
 #pragma once
 
+#include <windows.h>
 #include <HydraHook/Engine/HydraHookCore.h>
 
 #include <array>
