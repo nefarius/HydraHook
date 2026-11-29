@@ -101,6 +101,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="HydraHookTests.cpp" />
+    <ClCompile Include="DXGIFactoryVtableTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\HydraHook\HydraHook.vcxproj">

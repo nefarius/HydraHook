@@ -703,11 +703,9 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			if (SUCCEEDED(hrFactory) && pFactory)
 			{
 				void** pFactoryVtbl = *reinterpret_cast<void***>(pFactory);
-				constexpr int CreateSwapChainIndex = 10;
-				constexpr int CreateSwapChainForHwndIndex = 14;
-				const auto createSwapChainAddr = reinterpret_cast<size_t>(pFactoryVtbl[CreateSwapChainIndex]);
+				const auto createSwapChainAddr = reinterpret_cast<size_t>(pFactoryVtbl[DXGIHooking::Factory::CreateSwapChain]);
 				const auto createSwapChainForHwndAddr = reinterpret_cast<size_t>(
-					pFactoryVtbl[CreateSwapChainForHwndIndex]);
+					pFactoryVtbl[DXGIHooking::Factory::CreateSwapChainForHwnd]);
 				pFactory->Release();
 				pFactory = nullptr;
 

@@ -36,6 +36,12 @@ SOFTWARE.
 
 namespace DXGIHooking
 {
+    namespace Factory
+    {
+        inline constexpr int CreateSwapChain = 10;
+        inline constexpr int CreateSwapChainForHwnd = 15;
+    }
+
     /** @brief IDXGISwapChain vtable indices. */
     enum DXGISwapChainVTbl : short
     {
