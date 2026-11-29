@@ -132,8 +132,6 @@ struct OpenCVContext
 
 	std::atomic<bool> showOverlay{ true };
 	KeyToggle overlayToggle;
-	HWND inputHookWindow = nullptr;
-	ReadbackClock::time_point nextInputHookAttempt{};
 
 	D3D11State d3d11;
 	D3D12State d3d12;
@@ -216,26 +214,6 @@ static void Capture_GetResults(OpenCVContext& ctx, PerceptionResults& out)
 {
 	std::lock_guard<std::mutex> lock(ctx.resultsMutex);
 	out = ctx.results;
-}
-
-static void Capture_TryHookWindow(OpenCVContext& ctx, HWND window)
-{
-	const auto now = ReadbackClock::now();
-	if (!window || ctx.inputHookWindow == window || now < ctx.nextInputHookAttempt)
-		return;
-	if (Overlay_HookWindowProc(window))
-		ctx.inputHookWindow = window;
-	else
-		ctx.nextInputHookAttempt = now + std::chrono::milliseconds(100);
-}
-
-static bool Capture_DrainWindowHook(OpenCVContext& ctx)
-{
-	if (!Overlay_UnhookWindowProc())
-		return false;
-	ctx.inputHookWindow = nullptr;
-	ctx.nextInputHookAttempt = {};
-	return true;
 }
 
 static void WorkerThreadProc(OpenCVContext* ctx)
@@ -494,19 +472,14 @@ void Capture_PreUnhook(PHYDRAHOOK_ENGINE EngineHandle)
 		ctx->workerThread.join();
 }
 
-// Shuts down the window hook, ImGui and every GPU resource of a stopped context. The caller
-// holds renderMutex. Returns false, leaving everything allocated, when the window hook has not
-// drained, the GPU is not idle or D3D12 resources remain.
+// Shuts down ImGui and releases the stopped context's GPU resources. The caller
+// holds renderMutex. Returns false and keeps resources allocated while D3D12 work is in flight.
 static bool Capture_ReleaseResourcesLocked(OpenCVContext& ctx)
 {
-	const bool windowDrained = Capture_DrainWindowHook(ctx);
 	const bool gpuIdle = D3D12_WaitForGpu(ctx, 2000) && D3D12_CloseReadback(ctx, 2000);
-	if (!windowDrained || !gpuIdle)
+	if (!gpuIdle)
 	{
-		HydraHookEngineLogError(
-			"HydraHook-OpenCV: leaving ImGui and GPU resources allocated (window drain %d, gpu idle %d)",
-			windowDrained ? 1 : 0,
-			gpuIdle ? 1 : 0);
+		HydraHookEngineLogError("HydraHook-OpenCV: leaving ImGui and GPU resources allocated (GPU wait incomplete)");
 		return false;
 	}
 
@@ -556,7 +529,7 @@ static bool Capture_Revive(ContextBlock& block)
 	return true;
 }
 // Stops the worker, then frees ImGui, GPU resources and the context. That needs all of: the
-// engine's callback drain completed, the window hook drained and the GPU idle. Otherwise
+// engine's callback drain completed and the GPU idle. Otherwise
 // everything stays allocated (a later setup retries, and the engine frees the memory when it
 // is destroyed). Returns true when no context remains.
 static bool Capture_TryFinalize(PHYDRAHOOK_ENGINE EngineHandle)
@@ -711,8 +684,6 @@ static void EvtHydraHookD3D11PrePresent(
 		d.imguiInitialized = true;
 		HydraHookEngineLogInfo("HydraHook-OpenCV: ImGui D3D11 initialized");
 	}
-	Capture_TryHookWindow(ctx, sd.OutputWindow);
-
 	if (d.captureWidth != width || d.captureHeight != height)
 	{
 		if (!D3D11_CreateCaptureResources(ctx, pDevice, width, height))
@@ -788,6 +759,7 @@ static void EvtHydraHookD3D11PrePresent(
 	{
 		ImGui_ImplDX11_NewFrame();
 		ImGui_ImplWin32_NewFrame();
+		Overlay_PollMouse(sd.OutputWindow);
 		ImGui::NewFrame();
 
 		PerceptionResults res;
@@ -993,11 +965,7 @@ static void EvtHydraHookD3D12PrePresent(
 		if (!D3D12_WaitForGpu(ctx, 0) || !D3D12_CloseReadback(ctx, 0))
 			return d.draws.Record(OverlayDrawResult::Inactive);
 		if (d.rebuildAfterResize || d.chain != pSwapChain)
-		{
-			if (d.imguiInitialized && !Capture_DrainWindowHook(ctx))
-				return d.draws.Record(OverlayDrawResult::GraphicsError);
 			D3D12_CleanupInitResources(ctx);
-		}
 		d.resizeDeferred = false;
 	}
 	if (d.initialized && currentQueue.Get() != d.pCommandQueue)
@@ -1097,7 +1065,6 @@ static void EvtHydraHookD3D12PrePresent(
 		d.imguiInitialized = true;
 		HydraHookEngineLogInfo("HydraHook-OpenCV: ImGui D3D12 initialized");
 	}
-	Capture_TryHookWindow(ctx, sd.OutputWindow);
 #endif
 
 	bool showOverlay = ctx.showOverlay;
@@ -1109,6 +1076,7 @@ static void EvtHydraHookD3D12PrePresent(
 #ifdef _WIN64
 	ImGui_ImplDX12_NewFrame();
 	ImGui_ImplWin32_NewFrame();
+	Overlay_PollMouse(sd.OutputWindow);
 	ImGui::NewFrame();
 
 	PerceptionResults res;

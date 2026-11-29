@@ -27,30 +27,17 @@ SOFTWARE.
 
 #include "Overlay.h"
 #include <imgui.h>
-#include <imgui_impl_win32.h>
-#include "../HydraHook-ImGui/KeyToggle.h"
-#include "../HydraHook-ImGui/WindowProcHook.h"
+#include <cfloat>
 
-#ifndef IMGUI_IMPL_API
-#define IMGUI_IMPL_API
-#endif
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-static LRESULT OverlayMessageHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+void Overlay_PollMouse(HWND window)
 {
-	return ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
-}
-
-bool Overlay_HookWindowProc(HWND hWnd)
-{
-	auto& hook = WindowProcHook::Instance();
-	hook.SetMessageHandler(OverlayMessageHandler);
-	return hook.Hook(hWnd);
-}
-
-bool Overlay_UnhookWindowProc(void)
-{
-	return WindowProcHook::Instance().UnhookAll();
+	// The Win32 backend polls the cursor position for the foreground window.
+	// Feed the HUD's drag and collapse button without subclassing the game window.
+	auto& io = ImGui::GetIO();
+	const bool focused = window != nullptr && GetForegroundWindow() == window;
+	if (!focused)
+		io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+	io.AddMouseButtonEvent(0, focused && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
 }
 
 void Overlay_ToggleState(KeyToggle& keyToggle, int key, bool& toggle)
