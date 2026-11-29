@@ -7,6 +7,8 @@
 #include <imgui_impl_dx12.h>
 #include <wrl/client.h>
 
+#include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -73,12 +75,23 @@ namespace locksmith
 				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", view.learned, view.plateCount * 2);
 				std::snprintf(instruction, sizeof(instruction), "%s", view.settling ? "Waiting for plates" : "No move found");
 			}
-			draw->AddRectFilled({1150, 790}, {1457, 878}, IM_COL32(18, 16, 12, 225), 5);
-			draw->AddRectFilled({1150, 790}, {1154, 878}, accent, 2);
-			draw->AddText(nullptr, 20.0f, {1168, 803}, IM_COL32(242, 236, 220, 255), title);
-			draw->AddText(nullptr, 23.0f, {1168, 831}, accent, instruction);
-			draw->AddText(nullptr, 15.0f, {1168, 856}, IM_COL32(242, 236, 220, 255),
-				automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume");
+			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
+			auto* font = ImGui::GetFont();
+			constexpr float titleSize = 20.0f, instructionSize = 23.0f, controlsSize = 15.0f;
+			const float textWidth = (std::max)({
+				font->CalcTextSizeA(titleSize, FLT_MAX, 0, title).x,
+				font->CalcTextSizeA(instructionSize, FLT_MAX, 0, instruction).x,
+				font->CalcTextSizeA(controlsSize, FLT_MAX, 0, controls).x
+			});
+			constexpr float padding = 18.0f;
+			const float width = (std::max)(307.0f, textWidth + 2.0f * padding);
+			const float left = (std::min)(1150.0f, 1488.0f - width);
+			const float textLeft = left + padding;
+			draw->AddRectFilled({left, 790}, {left + width, 878}, IM_COL32(18, 16, 12, 225), 5);
+			draw->AddRectFilled({left, 790}, {left + 4.0f, 878}, accent, 2);
+			draw->AddText(font, titleSize, {textLeft, 803}, IM_COL32(242, 236, 220, 255), title);
+			draw->AddText(font, instructionSize, {textLeft, 831}, accent, instruction);
+			draw->AddText(font, controlsSize, {textLeft, 856}, IM_COL32(242, 236, 220, 255), controls);
 		}
 	}
 

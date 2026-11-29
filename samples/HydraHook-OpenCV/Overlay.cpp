@@ -86,8 +86,14 @@ void Overlay_Render(float displayWidth, float displayHeight, const PerceptionRes
 
 void Overlay_DrawDebugHUD(const PerceptionResults& res)
 {
+	constexpr char title[] = "Perception HUD";
+	const auto& style = ImGui::GetStyle();
+	const float titleWidth = ImGui::CalcTextSize(title).x;
+	const float titleControlWidth = ImGui::GetFontSize() + 2.0f * style.FramePadding.x;
+	const float minimumWidth = titleWidth + 2.0f * (titleControlWidth + style.ItemInnerSpacing.x);
 	ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-	ImGui::Begin("Perception HUD", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(minimumWidth, 0), ImVec2(FLT_MAX, FLT_MAX));
+	ImGui::Begin(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 	ImGui::Text("Features: %d", res.featureCount);
 	ImGui::Text("Inliers: %d", res.inliers);
 	if (res.R.data)
