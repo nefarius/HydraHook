@@ -24,7 +24,7 @@ This folder contains sample libraries that demonstrate how to render custom cont
 | [HydraHook-DirectXTK](HydraHook-DirectXTK/) | DirectX 11 text rendering using DirectXTK SpriteFont |
 | [HydraHook-OpenCV](HydraHook-OpenCV/) | OpenCV perception pipeline with an ImGui overlay. D3D11 capture and its ImGui overlay support x86 and x64. D3D12 capture and its ImGui overlay support x64 only. State lives in the engine custom context, which is retained if an unhook wait is unconfirmed |
 | [HydraHook-LocksmithLab](HydraHook-LocksmithLab/) | Offline solver lab that reads positions and the highlighted plate in the calibrated four- through seven-plate layouts and solves puzzles with a supplied action table |
-| [HydraHook-Locksmith](HydraHook-Locksmith/) | x64 D3D12 overlay for calibrated Gothic 1 Remake locks. It uses a supplied action table or learns effects from observed taps when `Locksmith-profile.txt` is absent |
+| [HydraHook-Locksmith](HydraHook-Locksmith/) | x64 D3D12 overlay for calibrated Gothic 1 Remake locks. It uses a supplied action table or learns effects from observed taps when `Locksmith-profile.txt` is absent. The overlay distinguishes search limits from unreachable routes |
 
 Locksmith reads only the calibrated plate and pick-counter region during live capture. The [performance audit](../docs/performance.md) describes the idle paths in Locksmith, OpenCV, ImGui, FPS, and DirectXTK.
 

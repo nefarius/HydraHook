@@ -77,6 +77,41 @@ namespace
 			"the initial goal requires zero moves");
 	}
 
+	void TestSevenPlateSearch()
+	{
+		Topology topology{std::vector<PositionRange>(7, {-3, 3}), State(7, 0), {}};
+		for (std::size_t plate = 0; plate < 7; ++plate)
+		{
+			State offsets(7, 0);
+			offsets[plate] = -1;
+			topology.actions.push_back({offsets});
+			offsets[plate] = 1;
+			topology.actions.push_back({offsets});
+		}
+		const State initial(7, 3);
+		const auto result = Solve(topology, initial);
+		Check(result.status == SolveStatus::Solved && result.moves.size() == 21,
+			"solve a seven-plate corner within the default search limits");
+		Check(VerifySolution(topology, initial, result.moves), "replay all 21 seven-plate moves");
+		Check(Solve(topology, initial).moves == result.moves, "large searches are deterministic");
+		SearchLimits limits;
+		limits.maxVisited = 10;
+		const auto bounded = Solve(topology, initial, limits);
+		Check(bounded.status == SolveStatus::BudgetExceeded && bounded.visited == limits.maxVisited,
+			"directed search respects the visit budget");
+
+		Topology directed{std::vector<PositionRange>(7, {0, 2}), {2, 0, 0, 0, 0, 0, 0},
+			{{{1, 1, 0, 0, 0, 0, 0}}, {{0, -1, 0, 0, 0, 0, 0}}}};
+		const State start(7, 0);
+		const auto oneWay = Solve(directed, start);
+		Check(oneWay.status == SolveStatus::Solved && oneWay.moves.size() == 4 &&
+			VerifySolution(directed, start, oneWay.moves),
+			"the large solver finds a shortest route with coupled one-way actions");
+		directed.goal[0] = 0;
+		Check(Solve(directed, {1, 0, 0, 0, 0, 0, 0}).status == SolveStatus::Unsolvable,
+			"a one-way state outside the goal route is unreachable");
+	}
+
 	void TestLimitsAndValidation()
 	{
 		const Topology topology{{{0, 2}}, {1}, {{{2}}, {{-2}}}};
@@ -498,6 +533,7 @@ int main()
 	TestPuzzleIntegers();
 	TestShortestSolutionAndReplay();
 	TestLimitsAndValidation();
+	TestSevenPlateSearch();
 	TestImageRecognition();
 	TestGuidance();
 	TestLearning();

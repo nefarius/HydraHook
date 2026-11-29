@@ -49,6 +49,7 @@ namespace locksmith
 		std::size_t learned = 0;
 		bool settling = false;
 		std::optional<State> expectedMove{};
+		std::optional<SolveStatus> searchFailure{};
 
 		bool operator==(const LearningView&) const = default;
 	};
@@ -131,6 +132,7 @@ namespace locksmith
 		State plannedFrom_;
 		std::optional<ActionId> next_;
 		std::size_t remaining_ = 0;
+		std::optional<SolveStatus> searchFailure_;
 		unsigned missing_ = 0;
 	};
 }

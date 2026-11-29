@@ -184,6 +184,7 @@ namespace locksmith
 		plannedFrom_ = state;
 		next_.reset();
 		remaining_ = 0;
+		searchFailure_.reset();
 		Topology topology{std::vector<PositionRange>(state.size(), {-3, 3}), State(state.size(), 0), {}};
 		std::vector<ActionId> known;
 		const auto actionCount = state.size() * 2;
@@ -203,7 +204,10 @@ namespace locksmith
 			return;
 		}
 		if (known.size() == actionCount)
+		{
+			searchFailure_ = result.status == SolveStatus::Solved ? SolveStatus::InvalidPuzzle : result.status;
 			return;
+		}
 
 		// Take the shortest available route to a legal position for another probe.
 		struct PositionToProbe
@@ -285,6 +289,7 @@ namespace locksmith
 			stable_ = sample;
 			if (plannedFrom_ != sample.positions)
 				Plan(sample.positions, stop);
+			view.searchFailure = searchFailure_;
 			if (next_)
 			{
 				view.hint = Hint{*next_ / 2, sample.selected, *next_ % 2 ? 'D' : 'A', remaining_};
