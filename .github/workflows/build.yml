@@ -137,6 +137,7 @@ jobs:
           $fixtures = @{
             'linked-sliders.txt' = 5
             'recorded-six-plate-door.txt' = 21
+            'recorded-six-plate-chest.txt' = 20
           }
           foreach ($fixture in $fixtures.Keys) {
             $output = & $lab --puzzle "tests/Locksmith/fixtures/$fixture"

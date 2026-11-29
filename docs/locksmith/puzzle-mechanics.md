@@ -45,3 +45,11 @@ Moving plate 2 moves plate 1 while leaving plate 6 in place. Moving plate 1 dire
 ## Successful unlock
 
 The player followed the 21-move sequence on build CL 176207 at lockpicking rank II and supplied screenshots at intermediate checkpoints. In the final clip at 6.50 seconds, plate 6 is highlighted and the pin positions are `0 0 0 1 -1 1`. The final D tap on plate 6 applies `0 0 0 -1 +1 -1`. At 7.60 seconds, all six pins are centered with raised red caps, and the plate highlight is gone. The minigame closes by 9.50 seconds, and the door is open at 14.50 seconds. The clip shows one successful attempt for this fixture.
+
+## Independent difficulty-3 chest
+
+The player supplied a 1920×1080 chest screenshot and left the chest minigame running on the Windows VM. The door calibration recognized the chest despite the different title and background. It read the six opening positions, `-2 -3 -3 -3 -2 1` from back to front, and identified the highlighted front plate as plate 6.
+
+Both directions were measured for each plate using VM screenshots between individual probes. The successful D probe on plate 6 moved only its own pin from `1` to `0`. With the state at `-2 -3 -3 -3 -2 0`, pressing A on plate 5 left every pin in place. Its measured offsets are `-1 -1 0 0 +1 -1`. Plate 5 had room to move, but plate 2 was already at `-3`. This confirms atomic rejection at a linked plate's boundary for this chest.
+
+The [chest fixture](../../tests/Locksmith/fixtures/recorded-six-plate-chest.txt) records the measured action table. The solver found a 20-move sequence from the opening state. The VM test matched all eight intermediate checkpoints, including `0 0 0 0 0 1` before the last move. The final D tap raised all six red pins, the chest inventory opened, and the lab reported no matching lock geometry in the inventory view.
