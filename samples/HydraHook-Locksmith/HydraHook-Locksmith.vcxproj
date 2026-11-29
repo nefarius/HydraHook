@@ -58,6 +58,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ResourceCompile Include="HydraHook-Locksmith.rc" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\HydraHook\HydraHook.vcxproj">
       <Project>{DB383579-DA7F-48C0-AB1F-7C4C93544E2C}</Project>
     </ProjectReference>

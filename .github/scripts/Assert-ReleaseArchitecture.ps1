@@ -5,7 +5,8 @@
 .DESCRIPTION
     Release assets are architecture-specific archives. This script checks that
     the directory contains exactly the expected binaries and font, that every
-    DLL is the PE machine type claimed by -Architecture, and, when
+    DLL is the PE machine type claimed by -Architecture and has the expected
+    file and product versions when -BuildVersion is set. When
     -RequireSigned is set, that every DLL has a valid Authenticode signature.
 #>
 
@@ -77,6 +78,8 @@ function Assert-ReleaseArchitecture
         [ValidateSet('x86', 'x64')]
         [string] $Architecture,
 
+        [string] $BuildVersion,
+
         [switch] $RequireSigned
     )
 
@@ -126,6 +129,11 @@ function Assert-ReleaseArchitecture
         {
             $actual = if ($script:MachineNames.ContainsKey($machine)) { $script:MachineNames[$machine] } else { '0x{0:X4}' -f $machine }
             throw "$($file.FullName) is a $actual image but sits in the $Architecture payload."
+        }
+
+        if ($BuildVersion -and ($file.VersionInfo.FileVersion -ne $BuildVersion
+            -or $file.VersionInfo.ProductVersion -ne $BuildVersion)) {
+            throw "$($file.FullName) has versions $($file.VersionInfo.FileVersion) and $($file.VersionInfo.ProductVersion). Expected $BuildVersion."
         }
 
         if ($RequireSigned)
