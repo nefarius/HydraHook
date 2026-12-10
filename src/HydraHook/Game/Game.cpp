@@ -28,6 +28,7 @@ SOFTWARE.
 #include <Utils/Hook.h>
 
 #include "Game.h"
+#include "DxgiCatalog.h"
 #include "Shutdown.h"
 #include "Utils/Global.h"
 #include "Exceptions.hpp"
@@ -96,6 +97,11 @@ enum class DxgiModuleStatus : std::uint32_t
 };
 static std::atomic<std::uint32_t> g_dxgiModuleStatus{static_cast<std::uint32_t>(DxgiModuleStatus::Unknown)};
 static std::atomic<const BYTE*> g_dxgiGetterAddress{nullptr};
+
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+static SRWLOCK g_dxgiCatalogLock = SRWLOCK_INIT;
+static std::optional<hydrahook::dxgi::CatalogEntry> g_dxgiCatalog;
+#endif
 
 static void ResetDxgiModuleCache() noexcept
 {
@@ -461,6 +467,24 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	if (!logger)
 		logger = spdlog::get("HYDRAHOOK");
 	const auto& config = engine->EngineConfig;
+#if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
+	{
+		std::optional<hydrahook::dxgi::CatalogEntry> catalog;
+		try
+		{
+			if (config.Direct3D.HookDirect3D12)
+				catalog = hydrahook::dxgi::ReadUserCatalog();
+		}
+		catch (const std::exception&)
+		{
+			// A catalog read failure leaves the built-in support available.
+		}
+		SrwExclusiveLock lock(&g_dxgiCatalogLock);
+		g_dxgiCatalog = catalog;
+		ResetDxgiModuleCache();
+	}
+#endif
+
 
 	if (config.CrashHandler.IsEnabled)
 	{
@@ -2101,12 +2125,7 @@ static const BYTE* GetVerifiedDXGIGetterAddress() noexcept
 	if (status == DxgiModuleStatus::Unsupported)
 		return nullptr;
 
-	struct VerifiedBuild
-	{
-		BYTE codeView[24];
-		DWORD getterRva;
-	};
-	constexpr VerifiedBuild builds[] = {
+	constexpr hydrahook::dxgi::CatalogEntry builds[] = {
 		// 26100.9818, dxgi.pdb 5772469f-b293-d6ca-f3c5-c6e237984b9f, age 1.
 		{{'R', 'S', 'D', 'S', 0x9f, 0x46, 0x72, 0x57, 0x93, 0xb2, 0xca, 0xd6,
 			0xf3, 0xc5, 0xc6, 0xe2, 0x37, 0x98, 0x4b, 0x9f, 1, 0, 0, 0}, 0x6f40},
@@ -2114,79 +2133,24 @@ static const BYTE* GetVerifiedDXGIGetterAddress() noexcept
 		{{'R', 'S', 'D', 'S', 0xc5, 0x69, 0xcf, 0x98, 0x97, 0x3a, 0x57, 0xcb,
 			0xfc, 0x21, 0x2a, 0x19, 0x33, 0xe6, 0xc4, 0xd7, 1, 0, 0, 0}, 0x6c70}
 	};
-	constexpr auto codeViewSize = sizeof(builds[0].codeView);
 	const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleW(L"dxgi.dll"));
 	if (!image)
 		return nullptr;
 
-	// Windows has already mapped and validated the PE headers. Bound the debug
-	// directory and CodeView reads to the loaded image.
-	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-	if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-		nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG)
-	{
-		g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
-		return nullptr;
-	}
-
-	const DWORD imageSize = nt->OptionalHeader.SizeOfImage;
-	const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
-	if (!directory.VirtualAddress || directory.VirtualAddress >= imageSize ||
-		directory.Size > imageSize - directory.VirtualAddress)
-	{
-		g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
-		return nullptr;
-	}
-
-	const auto* entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(image + directory.VirtualAddress);
-	for (size_t i = 0; i < directory.Size / sizeof(*entries); ++i)
-	{
-		const auto& entry = entries[i];
-		if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.SizeOfData < codeViewSize ||
-			!entry.AddressOfRawData || entry.AddressOfRawData >= imageSize ||
-			codeViewSize > imageSize - entry.AddressOfRawData)
-			continue;
-
-		for (const auto& build : builds)
-		{
-			if (build.getterRva >= imageSize ||
-				std::memcmp(image + entry.AddressOfRawData, build.codeView, codeViewSize) != 0)
-				continue;
-			const auto* getter = image + build.getterRva;
-			g_dxgiGetterAddress.store(getter, std::memory_order_release);
-			g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Supported), std::memory_order_release);
-			return getter;
-		}
-	}
-	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
-	return nullptr;
+	SrwSharedLock lock(&g_dxgiCatalogLock);
+	const auto* getter = hydrahook::dxgi::FindGetter(image, builds);
+	if (!getter && g_dxgiCatalog)
+		getter = hydrahook::dxgi::FindGetter(image, std::span(&*g_dxgiCatalog, 1));
+	g_dxgiGetterAddress.store(getter, std::memory_order_release);
+	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(getter ? DxgiModuleStatus::Supported : DxgiModuleStatus::Unsupported),
+		std::memory_order_release);
+	return getter;
 }
 
 static ID3D12CommandQueue* GetPrivateD3D12PresentQueue(IDXGISwapChain* chain)
 {
-	const auto* expectedMethod = GetVerifiedDXGIGetterAddress();
-	if (!expectedMethod)
-		return nullptr;
-
-	// IDXGISwapChainInternal slots 0-2 are IUnknown. AcquireBuffer and
-	// GetResourceParent precede GetCurrentCommandQueue at slot 5.
-	constexpr IID iid = {0xd75fab3e, 0x73b6, 0x4fdf, {0xa4, 0x7e, 0xf3, 0x5c, 0xa1, 0x8a, 0x7d, 0xbf}};
-	Microsoft::WRL::ComPtr<IUnknown> internal;
-	if (FAILED(chain->QueryInterface(iid, reinterpret_cast<void**>(internal.GetAddressOf()))) || !internal)
-		return nullptr;
-
-	// Only invoke the implementation verified in the matched image. A wrapper
-	// may expose the same IID with its own vtable.
-	const auto* const* vtable = *reinterpret_cast<const void* const* const*>(internal.Get());
-	const void* method = vtable[5];
-	if (method != expectedMethod)
-		return nullptr;
-
-	using GetCurrentCommandQueue = HRESULT (STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**);
-	Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
-	if (FAILED(reinterpret_cast<GetCurrentCommandQueue>(method)(internal.Get(), IID_PPV_ARGS(&queue))) ||
-		!queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+	auto* queue = hydrahook::dxgi::QueryPresentQueue(chain, GetVerifiedDXGIGetterAddress());
+	if (!queue)
 		return nullptr;
 
 	static std::atomic_flag logged{};
@@ -2195,7 +2159,7 @@ static ID3D12CommandQueue* GetPrivateD3D12PresentQueue(IDXGISwapChain* chain)
 		if (const auto logger = spdlog::get("HYDRAHOOK"))
 			logger->info("Resolved the D3D12 presentation queue through the signature-matched DXGI getter");
 	}
-	return queue.Detach();
+	return queue;
 }
 #endif
 

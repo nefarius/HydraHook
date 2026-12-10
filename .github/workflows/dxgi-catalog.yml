@@ -1,0 +1,164 @@
+name: Publish verified DXGI catalog entry
+
+on:
+  workflow_dispatch:
+    inputs:
+      codeview_guid:
+        description: Exact DXGI CodeView GUID
+        type: string
+        required: true
+      codeview_age:
+        description: Exact DXGI CodeView age
+        type: string
+        required: true
+        default: '1'
+      getter_rva:
+        description: Hexadecimal RVA from the matching Microsoft PDB
+        type: string
+        required: true
+      verifier:
+        description: Windows runner with the exact DXGI build
+        type: choice
+        options:
+          - hosted
+          - dedicated
+        default: dedicated
+
+concurrency:
+  group: dxgi-catalog-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-2025-vs2026
+    outputs:
+      name: ${{ steps.payload.outputs.name }}
+      sha256: ${{ steps.payload.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows-static
+          cache-scope: core
+          save-cache: 'false'
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
+      - name: Build isolated two-queue test
+        shell: pwsh
+        run: |
+          msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false '/t:tests\HydraHookTests'
+          if ($LASTEXITCODE -ne 0) { throw "Two-queue test build failed ($LASTEXITCODE)." }
+      - name: Build unsigned catalog
+        id: payload
+        shell: pwsh
+        env:
+          DXGI_GUID: ${{ inputs.codeview_guid }}
+          DXGI_AGE: ${{ inputs.codeview_age }}
+          DXGI_RVA: ${{ inputs.getter_rva }}
+        run: |
+          $catalog = & ./.github/scripts/New-DxgiCatalog.ps1 -CodeViewGuid $env:DXGI_GUID -Age $env:DXGI_AGE -GetterRva $env:DXGI_RVA -OutputDirectory candidate
+          $hash = (Get-FileHash -LiteralPath $catalog.FullName -Algorithm SHA256).Hash
+          "name=$($catalog.Name)" >> $env:GITHUB_OUTPUT
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dxgi-catalog-candidate
+          if-no-files-found: error
+          path: |
+            bin/x64/HydraHookTests.exe
+            candidate/*.dll
+
+  verify:
+    needs: build
+    runs-on: ${{ fromJSON(inputs.verifier == 'hosted' && '["windows-2025-vs2026"]' || '["self-hosted","Windows","X64","hydrahook-dxgi-catalog"]') }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dxgi-catalog-candidate
+      - name: Verify the candidate on the exact DXGI build
+        shell: pwsh
+        env:
+          CATALOG_NAME: ${{ needs.build.outputs.name }}
+          CATALOG_HASH: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $catalog = Join-Path candidate $env:CATALOG_NAME
+          if ((Get-FileHash -LiteralPath $catalog -Algorithm SHA256).Hash -ne $env:CATALOG_HASH) {
+            throw 'Catalog hash mismatch.'
+          }
+          & ./bin/x64/HydraHookTests.exe --verify-dxgi-catalog $catalog
+          if ($LASTEXITCODE -ne 0) { throw "The exact-build two-queue test failed ($LASTEXITCODE)." }
+
+  sign:
+    needs: [build, verify]
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dxgi-catalog-candidate
+      - name: Stage the tested bytes for signing
+        shell: pwsh
+        env:
+          CATALOG_NAME: ${{ needs.build.outputs.name }}
+          CATALOG_HASH: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $catalog = Join-Path candidate $env:CATALOG_NAME
+          if ((Get-FileHash -LiteralPath $catalog -Algorithm SHA256).Hash -ne $env:CATALOG_HASH) {
+            throw 'Catalog hash mismatch.'
+          }
+          New-Item -ItemType Directory -Path signed | Out-Null
+          Copy-Item -LiteralPath $catalog -Destination signed
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.x'
+      - uses: nefarius/SignRelay@31a8d34f0d7da6e44e9c4a794b0f51e0f5f2e8fd
+        with:
+          server: ${{ vars.SIGN_RELAY_SERVER || 'https://signrelay.api.nefarius.systems/' }}
+          token: ${{ secrets.SIGN_RELAY_CI_TOKEN }}
+          tool-version: 1.3.0
+          in-place: true
+          files: signed/*.dll
+      - name: Verify the signed catalog and pinned publisher
+        shell: pwsh
+        env:
+          CATALOG_NAME: ${{ needs.build.outputs.name }}
+        run: |
+          $signed = Join-Path signed $env:CATALOG_NAME
+          $signature = Get-AuthenticodeSignature -LiteralPath $signed
+          if ($signature.Status -ne 'Valid') { throw 'The signed catalog did not pass Authenticode verification.' }
+          $keyHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($signature.SignerCertificate.GetPublicKey()))
+          if ($keyHash -ne '1AB2B262B3D9DE29FA2FBCFFF7E76A0A46EE787AFEB30AD41929EB89B1D7962E') {
+            throw 'The catalog signer does not match the key trusted by the engine.'
+          }
+          & ./bin/x64/HydraHookTests.exe --check-signed-dxgi-catalog (Join-Path candidate $env:CATALOG_NAME) $signed
+          if ($LASTEXITCODE -ne 0) { throw "Engine catalog verification failed ($LASTEXITCODE)." }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dxgi-catalog-signed
+          if-no-files-found: error
+          path: signed/*.dll
+
+  publish:
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dxgi-catalog-signed
+      - name: Publish the verified build entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_NAME: ${{ needs.build.outputs.name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view dxgi-catalog --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create dxgi-catalog --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title 'Verified DXGI compatibility catalog' --notes 'Signed, tested entries for HydraHook verified D3D12 queue lookup.'
+          fi
+          gh release upload dxgi-catalog "./$CATALOG_NAME" --repo "$GITHUB_REPOSITORY"

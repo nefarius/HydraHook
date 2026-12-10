@@ -4,6 +4,9 @@
     <ClCompile Include="Game\D3D12Readback.cpp">
       <Filter>Game</Filter>
     </ClCompile>
+    <ClCompile Include="Game\DxgiCatalog.cpp">
+      <Filter>Game</Filter>
+    </ClCompile>
     <ClCompile Include="Game\Game.cpp">
       <Filter>Game</Filter>
     </ClCompile>
@@ -64,6 +67,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Game\DxgiCatalog.h">
+      <Filter>Game</Filter>
+    </ClInclude>
     <ClInclude Include="Game\Game.h">
       <Filter>Game</Filter>
     </ClInclude>
