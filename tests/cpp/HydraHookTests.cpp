@@ -13,6 +13,7 @@
 #include "EngineIpc.h"
 #include "Exceptions.hpp"
 #include "Game/Game.h"
+#include "Game/DxgiCatalog.h"
 #include "Utils/Global.h"
 #include "Utils/Hook.h"
 #include "Utils/SrwLock.h"
@@ -35,6 +36,7 @@
 #include <new>
 #include <chrono>
 #include <clocale>
+#include <filesystem>
 #include <mutex>
 #include <cstdio>
 #include <cstdlib>
@@ -1808,7 +1810,83 @@ namespace
     }
 }
 
-static void TestD3D12ResizeQueues()
+static void TestDxgiCatalog()
+{
+    IMAGE_DOS_HEADER dos{};
+    dos.e_magic = IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = sizeof(dos);
+    IMAGE_NT_HEADERS64 nt{};
+    nt.Signature = IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    nt.FileHeader.Characteristics = IMAGE_FILE_DLL;
+    nt.FileHeader.NumberOfSections = 1;
+    nt.FileHeader.SizeOfOptionalHeader = sizeof(nt.OptionalHeader);
+    nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    nt.OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    nt.OptionalHeader.SizeOfHeaders = 512;
+    IMAGE_SECTION_HEADER section{};
+    std::memcpy(section.Name, ".hhcat", 6);
+    section.Misc.VirtualSize = 32;
+    section.SizeOfRawData = 32;
+    section.PointerToRawData = 512;
+    section.Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
+    std::array<std::uint8_t, 544> file{};
+    const auto writeHeaders = [&]
+    {
+        std::memcpy(file.data(), &dos, sizeof(dos));
+        std::memcpy(file.data() + sizeof(dos), &nt, sizeof(nt));
+        std::memcpy(file.data() + sizeof(dos) + sizeof(nt), &section, sizeof(section));
+    };
+    writeHeaders();
+    std::memcpy(file.data() + 512, "HHQ1RSDS", 8);
+    file[512 + 24] = 1; // Age
+    file[512 + 28] = 0x70;
+    file[512 + 29] = 0x6c;
+    const auto entry = hydrahook::dxgi::ParseCatalog(file);
+    Check(entry && entry->GetterRva == 0x6c70 && entry->CodeView[20] == 1,
+        "read the catalog payload", __FILE__, __LINE__);
+    Check(!hydrahook::dxgi::ParseCatalog(std::span(file).first(543)),
+        "reject truncated section data", __FILE__, __LINE__);
+    nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress = 520;
+    writeHeaders();
+    Check(!hydrahook::dxgi::ParseCatalog(file), "reject payload overlapping the certificate table", __FILE__, __LINE__);
+    nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress = 0;
+    section.Characteristics |= IMAGE_SCN_MEM_EXECUTE;
+    writeHeaders();
+    Check(!hydrahook::dxgi::ParseCatalog(file), "reject executable catalog sections", __FILE__, __LINE__);
+}
+
+static void TestDxgiCatalogReadQueue()
+{
+    using namespace hydrahook::dxgi;
+    CatalogReadQueue queue;
+    const auto abandoned = queue.Request(true);
+    Check(abandoned.has_value(), "first catalog request permits a launch", __FILE__, __LINE__);
+    queue.Request(false);
+    const auto restart = queue.Request(true);
+    Check(restart && restart != abandoned, "rehook can launch after an interrupted startup", __FILE__, __LINE__);
+    if (abandoned)
+        queue.StartFailed(*abandoned);
+    const auto first = queue.Claim();
+    Check(first && first == restart && !queue.Claim(), "only a running thread claims the latest request", __FILE__, __LINE__);
+    queue.Request(false);
+    Check(!queue.Request(true) && queue.Pending(), "rehook leaves a fresh request on the existing worker", __FILE__, __LINE__);
+    const auto second = first ? queue.Finish(*first, CatalogEntry{{}, 1}) : std::nullopt;
+    Check(second && !queue.Entry(),
+        "result from before rehook is discarded and a reread is requested", __FILE__, __LINE__);
+    Check(second && second != first, "worker reads the new generation", __FILE__, __LINE__);
+    Check(second && !queue.Finish(*second, CatalogEntry{{}, 2}) &&
+        queue.Entry() && queue.Entry()->GetterRva == 2 && !queue.Pending(),
+        "only the fresh read becomes available after rehook", __FILE__, __LINE__);
+
+    Check(queue.Request(true).has_value(), "a completed worker permits a new request", __FILE__, __LINE__);
+    const auto third = queue.Claim();
+    queue.Request(false);
+    Check(third && !queue.Finish(*third, CatalogEntry{{}, 3}) && !queue.Entry() && !queue.Pending(),
+        "shutdown discards the read and ends the worker without retrying", __FILE__, __LINE__);
+}
+
+static void TestD3D12ResizeQueues(const hydrahook::dxgi::CatalogEntry* candidate = nullptr)
 {
     D3D12ResizePreExtension pre{};
     HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&pre, nullptr, nullptr);
@@ -1886,12 +1964,29 @@ static void TestD3D12ResizeQueues()
                 static_cast<unsigned long>(timestamp), expectedPrivateGetter ? "yes" : "no");
         }
 #endif
-        resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
+        const std::uint8_t* candidateGetter = nullptr;
+        if (candidate)
+        {
+            candidateGetter = hydrahook::dxgi::FindGetter(
+                reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(L"dxgi.dll")), std::span(candidate, 1));
+            Check(candidateGetter != nullptr, "candidate CodeView identity matches the loaded DXGI", __FILE__, __LINE__);
+            expectedPrivateGetter = true;
+        }
+
+        const auto verifiedLookup = [&]
+        {
+            return candidate ? hydrahook::dxgi::QueryPresentQueue(chain.Get(), candidateGetter)
+                : HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get());
+        };
+        resolved.Attach(verifiedLookup());
         Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
             "strict late lookup only resolves the supported DXGI binary", __FILE__, __LINE__);
-        resolved.Attach(HydraHookEngineGetD3D12CommandQueue(chain.Get()));
-        Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
-            "public late lookup agrees when there is no captured device queue", __FILE__, __LINE__);
+        if (!candidate)
+        {
+            resolved.Attach(HydraHookEngineGetD3D12CommandQueue(chain.Get()));
+            Check(resolved.Get() == (expectedPrivateGetter ? first.Get() : nullptr),
+                "public late lookup agrees when there is no captured device queue", __FILE__, __LINE__);
+        }
 
         if (expectedPrivateGetter)
         {
@@ -1903,10 +1998,34 @@ static void TestD3D12ResizeQueues()
             Check(resized, "reassign both buffers to the second queue", __FILE__, __LINE__);
             if (resized)
             {
-                resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
+                resolved.Attach(verifiedLookup());
                 Check(resolved.Get() == second.Get(), "late lookup reflects queue reassignment", __FILE__, __LINE__);
+                IUnknown* mixedQueues[]{first.Get(), second.Get()};
+                const auto mixedHr = chain3->ResizeBuffers1(2, 80, 80, DXGI_FORMAT_UNKNOWN, 0, nodes, mixedQueues);
+                Check(SUCCEEDED(mixedHr), "assign distinct queues to the back buffers", __FILE__, __LINE__);
+                if (SUCCEEDED(mixedHr))
+                {
+                    bool visited[2]{};
+                    for (int step = 0; step < 2; ++step)
+                    {
+                        const auto index = chain3->GetCurrentBackBufferIndex();
+                        if (index >= std::size(mixedQueues))
+                        {
+                            Check(false, "mixed back-buffer index is valid", __FILE__, __LINE__);
+                            break;
+                        }
+                        visited[index] = true;
+                        resolved.Attach(verifiedLookup());
+                        Check(resolved.Get() == mixedQueues[index], "verified lookup matches the current buffer queue",
+                            __FILE__, __LINE__);
+                        if (step == 0)
+                            Check(chain3->Present(0, 0) == S_OK, "Present advances the mixed-queue swap chain",
+                                __FILE__, __LINE__);
+                    }
+                    Check(visited[0] && visited[1], "lookup exercised every mixed-queue back buffer", __FILE__, __LINE__);
+                }
                 if (g_failures == 0)
-                    std::puts("Verified late lookup returned both presentation queues in order");
+                    std::puts("Verified late lookup returned both presentation queues in order and matched both mixed buffers");
             }
         }
     }
@@ -2073,6 +2192,41 @@ int main(int argc, char** argv)
         TestD3D12ResizeQueues();
         return g_failures == 0 ? 0 : 1;
     }
+    if (argc == 3 && (std::strcmp(argv[1], "--verify-dxgi-catalog") == 0 ||
+        std::strcmp(argv[1], "--check-unsigned-dxgi-catalog") == 0))
+    {
+        const std::filesystem::path path(argv[2]);
+        const auto candidate = hydrahook::dxgi::ReadCatalogCandidate(path);
+        if (!candidate || hydrahook::dxgi::ReadSignedCatalog(path))
+        {
+            std::fputs("Expected a readable unsigned DXGI catalog candidate\n", stderr);
+            return 1;
+        }
+        if (std::strcmp(argv[1], "--verify-dxgi-catalog") == 0)
+            TestD3D12ResizeQueues(&*candidate);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (argc == 4 && std::strcmp(argv[1], "--check-signed-dxgi-catalog") == 0)
+    {
+        const auto candidate = hydrahook::dxgi::ReadCatalogCandidate(std::filesystem::path(argv[2]));
+        const auto signedEntry = hydrahook::dxgi::ReadSignedCatalog(std::filesystem::path(argv[3]));
+        if (!candidate || !signedEntry || candidate->CodeView != signedEntry->CodeView ||
+            candidate->GetterRva != signedEntry->GetterRva)
+        {
+            std::fputs("Signed catalog must pass the engine trust check and preserve the tested entry\n", stderr);
+            return 1;
+        }
+        return 0;
+    }
+    if (argc != 1)
+    {
+        std::fputs(
+            "Usage: HydraHookTests.exe [--d3d12-resize-queues | --verify-dxgi-catalog <file> | "
+            "--check-unsigned-dxgi-catalog <file> | --check-signed-dxgi-catalog <candidate> <signed>]\n", stderr);
+        return 2;
+    }
+    TestDxgiCatalog();
+    TestDxgiCatalogReadQueue();
     TestInitHelpers();
     TestSrwLock();
     Check(HydraHookEngineGetVerifiedD3D12CommandQueue(nullptr) == nullptr,
