@@ -157,7 +157,7 @@ Road Redemption, 64-Bit
 
 ### DirectX 12
 
-Core Direct3D 12 hooking is built for x86 and x64. Use `HydraHookEngineGetVerifiedD3D12CommandQueue` in pre-present when submitting GPU work requires an exact back-buffer queue. D3D12 pre-resize callbacks can defer resize through `HydraHookEngineDeferD3D12Resize` while outstanding work drains. A startup host can set `Shutdown.DisableThreadQuitMonitoring` when a splash thread can exit before the game does. Initialize `HYDRAHOOK_ENGINE_CONFIG` with `HYDRAHOOK_ENGINE_CONFIG_INIT` to set its size. The addition of `Size` changes the binary layout, so rebuild consumers compiled against the earlier config before using them with this release. The ImGui sample's D3D12 overlay is x64-only.
+Core Direct3D 12 hooking is built for x86 and x64. Use `HydraHookEngineGetVerifiedD3D12CommandQueue` in pre-present when submitting GPU work requires an exact back-buffer queue. Verified late lookup supports x64 DXGI builds 26100.9818 and 26100.10248. D3D12 pre-resize callbacks can defer resize through `HydraHookEngineDeferD3D12Resize` while outstanding work drains. A startup host can set `Shutdown.DisableThreadQuitMonitoring` when a splash thread can exit before the game does. Initialize `HYDRAHOOK_ENGINE_CONFIG` with `HYDRAHOOK_ENGINE_CONFIG_INIT` to set its size. The addition of `Size` changes the binary layout, so rebuild consumers compiled against the earlier config before using them with this release. The ImGui sample's D3D12 overlay is x64-only.
 
 BEHEMOTH, 64-Bit
 
