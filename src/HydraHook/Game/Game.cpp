@@ -479,6 +479,8 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			// A catalog read failure leaves the built-in support available.
 		}
+		if (catalog && logger)
+			logger->info("Loaded the signed DXGI compatibility catalog");
 		SrwExclusiveLock lock(&g_dxgiCatalogLock);
 		g_dxgiCatalog = catalog;
 		ResetDxgiModuleCache();
