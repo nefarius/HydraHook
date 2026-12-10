@@ -467,25 +467,6 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	if (!logger)
 		logger = spdlog::get("HYDRAHOOK");
 	const auto& config = engine->EngineConfig;
-#if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
-	{
-		std::optional<hydrahook::dxgi::CatalogEntry> catalog;
-		try
-		{
-			if (config.Direct3D.HookDirect3D12)
-				catalog = hydrahook::dxgi::ReadUserCatalog();
-		}
-		catch (const std::exception&)
-		{
-			// A catalog read failure leaves the built-in support available.
-		}
-		if (catalog && logger)
-			logger->info("Loaded the signed DXGI compatibility catalog");
-		SrwExclusiveLock lock(&g_dxgiCatalogLock);
-		g_dxgiCatalog = catalog;
-		ResetDxgiModuleCache();
-	}
-#endif
 
 
 	if (config.CrashHandler.IsEnabled)
@@ -1099,6 +1080,28 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			logger->error("Hooking ID3D12CommandQueue::ExecuteCommandLists failed: {}", ex.what());
 		}
+	}
+#endif
+
+	// Factory capture must be active before catalog I/O. Load the catalog
+	// here so verified lookup is ready before the first Present callback.
+#if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
+	{
+		std::optional<hydrahook::dxgi::CatalogEntry> catalog;
+		try
+		{
+			if (config.Direct3D.HookDirect3D12)
+				catalog = hydrahook::dxgi::ReadUserCatalog();
+		}
+		catch (const std::exception&)
+		{
+			// A catalog read failure leaves the built-in support available.
+		}
+		if (catalog && logger)
+			logger->info("Loaded the signed DXGI compatibility catalog");
+		SrwExclusiveLock lock(&g_dxgiCatalogLock);
+		g_dxgiCatalog = catalog;
+		ResetDxgiModuleCache();
 	}
 #endif
 

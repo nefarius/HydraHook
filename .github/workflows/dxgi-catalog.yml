@@ -96,6 +96,8 @@ jobs:
   sign:
     needs: [build, verify]
     runs-on: windows-2025-vs2026
+    outputs:
+      asset_name: ${{ steps.signed.outputs.asset_name }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -123,6 +125,7 @@ jobs:
           in-place: true
           files: signed/*.dll
       - name: Verify the signed catalog and pinned publisher
+        id: signed
         shell: pwsh
         env:
           CATALOG_NAME: ${{ needs.build.outputs.name }}
@@ -136,6 +139,9 @@ jobs:
           }
           & ./bin/x64/HydraHookTests.exe --check-signed-dxgi-catalog (Join-Path candidate $env:CATALOG_NAME) $signed
           if ($LASTEXITCODE -ne 0) { throw "Engine catalog verification failed ($LASTEXITCODE)." }
+          $assetName = '{0}-{1}.dll' -f [IO.Path]::GetFileNameWithoutExtension($env:CATALOG_NAME), $keyHash.ToLowerInvariant()
+          Rename-Item -LiteralPath $signed -NewName $assetName
+          "asset_name=$assetName" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: dxgi-catalog-signed
@@ -143,7 +149,7 @@ jobs:
           path: signed/*.dll
 
   publish:
-    needs: [build, sign]
+    needs: sign
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,7 +160,7 @@ jobs:
       - name: Publish the verified build entry
         env:
           GH_TOKEN: ${{ github.token }}
-          CATALOG_NAME: ${{ needs.build.outputs.name }}
+          CATALOG_NAME: ${{ needs.sign.outputs.asset_name }}
         run: |
           set -euo pipefail
           if ! gh release view dxgi-catalog --repo "$GITHUB_REPOSITORY" >/dev/null; then

@@ -112,6 +112,11 @@ jobs:
           $catalog = & ./.github/scripts/New-DxgiCatalog.ps1 -CodeViewGuid 98cf69c5-3a97-cb57-fc21-2a1933e6c4d7 -Age 1 -GetterRva '0x6c70' -OutputDirectory dxgi-catalog-test
           & ./bin/x64/HydraHookTests.exe --check-unsigned-dxgi-catalog $catalog.FullName
           if ($LASTEXITCODE -ne 0) { throw "Catalog packaging test failed ($LASTEXITCODE)." }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & ./bin/x64/HydraHookTests.exe --verify-dxgi-catalog
+          if ($LASTEXITCODE -ne 2) { throw 'A missing catalog argument must return a usage error.' }
+          & ./bin/x64/HydraHookTests.exe --unknown-command
+          if ($LASTEXITCODE -ne 2) { throw 'An unknown command must return a usage error.' }
 
       - name: Upload the DXGI catalog test bundle
         if: matrix.platform == 'x64'

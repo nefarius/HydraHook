@@ -87,12 +87,16 @@ namespace hydrahook::dxgi
 			// Share read access only and verify and read through this handle.
 			// The loaded catalog is never mapped as executable code.
 			const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+				OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 			if (file == INVALID_HANDLE_VALUE)
 				return std::nullopt;
 			std::unique_ptr<void, decltype(&CloseHandle)> handle(file, CloseHandle);
+			FILE_ATTRIBUTE_TAG_INFO attributes{};
 			LARGE_INTEGER size{};
-			if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size) ||
+			if (GetFileType(file) != FILE_TYPE_DISK ||
+				!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+				(attributes.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+				!GetFileSizeEx(file, &size) ||
 				size.QuadPart <= 0 || size.QuadPart > MaxCatalogBytes)
 				return std::nullopt;
 			if (requireSignature && !IsTrustedPublisher(file, path))
@@ -175,9 +179,37 @@ namespace hydrahook::dxgi
 			return std::nullopt;
 		path.resize(length);
 		const std::filesystem::path directory(path);
-		if (!directory.is_absolute())
+		const auto root = directory.root_path().native();
+		if (root.size() != 3 || root[1] != L':' || root[2] != L'\\' || GetDriveTypeW(root.c_str()) != DRIVE_FIXED)
 			return std::nullopt;
-		return ReadSignedCatalog(directory / L"HydraHook" / L"HydraHookDxgiCatalog.dll");
+
+		// Pin the drive to its local volume and open each directory without
+		// following reparse points. Keep the directory handles until the catalog
+		// is read so a checked component cannot be renamed during traversal.
+		wchar_t volume[64]{};
+		if (!GetVolumeNameForVolumeMountPointW(root.c_str(), volume, ARRAYSIZE(volume)))
+			return std::nullopt;
+		std::filesystem::path local(volume);
+		std::vector<std::unique_ptr<void, decltype(&CloseHandle)>> directories;
+		for (const auto& component : directory.relative_path() / L"HydraHook")
+		{
+			const auto& name = component.native();
+			if (name.empty() || name.back() == L'.' || name.back() == L' ' ||
+				name.find_first_of(L":/\\") != std::wstring::npos)
+				return std::nullopt;
+			local /= component;
+			const HANDLE handle = CreateFileW(local.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+				OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+			if (handle == INVALID_HANDLE_VALUE)
+				return std::nullopt;
+			directories.emplace_back(handle, CloseHandle);
+			FILE_ATTRIBUTE_TAG_INFO attributes{};
+			if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+				!(attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+				(attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+				return std::nullopt;
+		}
+		return ReadSignedCatalog(local / L"HydraHookDxgiCatalog.dll");
 	}
 
 	const std::uint8_t* FindGetter(const std::uint8_t* image, std::span<const CatalogEntry> entries) noexcept

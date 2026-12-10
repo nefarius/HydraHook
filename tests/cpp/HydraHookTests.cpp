@@ -1970,8 +1970,32 @@ static void TestD3D12ResizeQueues(const hydrahook::dxgi::CatalogEntry* candidate
             {
                 resolved.Attach(verifiedLookup());
                 Check(resolved.Get() == second.Get(), "late lookup reflects queue reassignment", __FILE__, __LINE__);
+                IUnknown* mixedQueues[]{first.Get(), second.Get()};
+                const auto mixedHr = chain3->ResizeBuffers1(2, 80, 80, DXGI_FORMAT_UNKNOWN, 0, nodes, mixedQueues);
+                Check(SUCCEEDED(mixedHr), "assign distinct queues to the back buffers", __FILE__, __LINE__);
+                if (SUCCEEDED(mixedHr))
+                {
+                    bool visited[2]{};
+                    for (int step = 0; step < 2; ++step)
+                    {
+                        const auto index = chain3->GetCurrentBackBufferIndex();
+                        if (index >= std::size(mixedQueues))
+                        {
+                            Check(false, "mixed back-buffer index is valid", __FILE__, __LINE__);
+                            break;
+                        }
+                        visited[index] = true;
+                        resolved.Attach(verifiedLookup());
+                        Check(resolved.Get() == mixedQueues[index], "verified lookup matches the current buffer queue",
+                            __FILE__, __LINE__);
+                        if (step == 0)
+                            Check(chain3->Present(0, 0) == S_OK, "Present advances the mixed-queue swap chain",
+                                __FILE__, __LINE__);
+                    }
+                    Check(visited[0] && visited[1], "lookup exercised every mixed-queue back buffer", __FILE__, __LINE__);
+                }
                 if (g_failures == 0)
-                    std::puts("Verified late lookup returned both presentation queues in order");
+                    std::puts("Verified late lookup returned both presentation queues in order and matched both mixed buffers");
             }
         }
     }
@@ -2163,6 +2187,13 @@ int main(int argc, char** argv)
             return 1;
         }
         return 0;
+    }
+    if (argc != 1)
+    {
+        std::fputs(
+            "Usage: HydraHookTests.exe [--d3d12-resize-queues | --verify-dxgi-catalog <file> | "
+            "--check-unsigned-dxgi-catalog <file> | --check-signed-dxgi-catalog <candidate> <signed>]\n", stderr);
+        return 2;
     }
     TestDxgiCatalog();
     TestInitHelpers();
