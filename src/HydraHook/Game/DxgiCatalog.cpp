@@ -59,7 +59,7 @@ namespace hydrahook::dxgi
 			trust.pFile = &subject;
 			trust.dwStateAction = WTD_STATEACTION_VERIFY;
 			GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-			const LONG status = WinVerifyTrust(INVALID_HANDLE_VALUE, &policy, &trust);
+			const LONG status = WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &policy, &trust);
 
 			bool publisherMatches = false;
 			if (status == ERROR_SUCCESS)
@@ -78,7 +78,7 @@ namespace hydrahook::dxgi
 			}
 
 			trust.dwStateAction = WTD_STATEACTION_CLOSE;
-			WinVerifyTrust(INVALID_HANDLE_VALUE, &policy, &trust);
+			WinVerifyTrust(reinterpret_cast<HWND>(INVALID_HANDLE_VALUE), &policy, &trust);
 			return publisherMatches;
 		}
 
