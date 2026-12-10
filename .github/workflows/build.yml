@@ -117,6 +117,7 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw 'A missing catalog argument must return a usage error.' }
           & ./bin/x64/HydraHookTests.exe --unknown-command
           if ($LASTEXITCODE -ne 2) { throw 'An unknown command must return a usage error.' }
+          exit 0
 
       - name: Upload the DXGI catalog test bundle
         if: matrix.platform == 'x64'
