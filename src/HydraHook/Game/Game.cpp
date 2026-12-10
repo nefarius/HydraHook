@@ -95,12 +95,12 @@ enum class DxgiModuleStatus : std::uint32_t
 	Supported = 2
 };
 static std::atomic<std::uint32_t> g_dxgiModuleStatus{static_cast<std::uint32_t>(DxgiModuleStatus::Unknown)};
-static std::atomic<const BYTE*> g_dxgiModuleImage{nullptr};
+static std::atomic<const BYTE*> g_dxgiGetterAddress{nullptr};
 
 static void ResetDxgiModuleCache() noexcept
 {
 	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unknown), std::memory_order_relaxed);
-	g_dxgiModuleImage.store(nullptr, std::memory_order_relaxed);
+	g_dxgiGetterAddress.store(nullptr, std::memory_order_relaxed);
 }
 
 static void RecordD3D12SwapChainQueue(IDXGISwapChain* chain, ID3D12CommandQueue* queue)
@@ -2093,20 +2093,28 @@ ID3D12CommandQueue* GetUniformD3D12PresentQueue(UINT bufferCount, IUnknown* cons
 }
 
 #if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
-static const BYTE* GetSupportedDXGIModule() noexcept
+static const BYTE* GetVerifiedDXGIGetterAddress() noexcept
 {
 	const auto status = static_cast<DxgiModuleStatus>(g_dxgiModuleStatus.load(std::memory_order_acquire));
 	if (status == DxgiModuleStatus::Supported)
-		return g_dxgiModuleImage.load(std::memory_order_acquire);
+		return g_dxgiGetterAddress.load(std::memory_order_acquire);
 	if (status == DxgiModuleStatus::Unsupported)
 		return nullptr;
 
-	// RSDS, dxgi.pdb GUID 5772469f-b293-d6ca-f3c5-c6e237984b9f, age 1.
-	// This is the x64 DXGI build 26100.9818 used to verify the private ABI.
-	constexpr BYTE codeView[] = {
-		'R', 'S', 'D', 'S', 0x9f, 0x46, 0x72, 0x57, 0x93, 0xb2, 0xca, 0xd6,
-		0xf3, 0xc5, 0xc6, 0xe2, 0x37, 0x98, 0x4b, 0x9f, 1, 0, 0, 0
+	struct VerifiedBuild
+	{
+		BYTE codeView[24];
+		DWORD getterRva;
 	};
+	constexpr VerifiedBuild builds[] = {
+		// 26100.9818, dxgi.pdb 5772469f-b293-d6ca-f3c5-c6e237984b9f, age 1.
+		{{'R', 'S', 'D', 'S', 0x9f, 0x46, 0x72, 0x57, 0x93, 0xb2, 0xca, 0xd6,
+			0xf3, 0xc5, 0xc6, 0xe2, 0x37, 0x98, 0x4b, 0x9f, 1, 0, 0, 0}, 0x6f40},
+		// 26100.10248, dxgi.pdb 98cf69c5-3a97-cb57-fc21-2a1933e6c4d7, age 1.
+		{{'R', 'S', 'D', 'S', 0xc5, 0x69, 0xcf, 0x98, 0x97, 0x3a, 0x57, 0xcb,
+			0xfc, 0x21, 0x2a, 0x19, 0x33, 0xe6, 0xc4, 0xd7, 1, 0, 0, 0}, 0x6c70}
+	};
+	constexpr auto codeViewSize = sizeof(builds[0].codeView);
 	const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleW(L"dxgi.dll"));
 	if (!image)
 		return nullptr;
@@ -2135,14 +2143,20 @@ static const BYTE* GetSupportedDXGIModule() noexcept
 	for (size_t i = 0; i < directory.Size / sizeof(*entries); ++i)
 	{
 		const auto& entry = entries[i];
-		if (entry.Type == IMAGE_DEBUG_TYPE_CODEVIEW && entry.SizeOfData >= sizeof(codeView) &&
-			entry.AddressOfRawData && entry.AddressOfRawData < imageSize &&
-			sizeof(codeView) <= imageSize - entry.AddressOfRawData &&
-			std::memcmp(image + entry.AddressOfRawData, codeView, sizeof(codeView)) == 0)
+		if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.SizeOfData < codeViewSize ||
+			!entry.AddressOfRawData || entry.AddressOfRawData >= imageSize ||
+			codeViewSize > imageSize - entry.AddressOfRawData)
+			continue;
+
+		for (const auto& build : builds)
 		{
-			g_dxgiModuleImage.store(image, std::memory_order_release);
+			if (build.getterRva >= imageSize ||
+				std::memcmp(image + entry.AddressOfRawData, build.codeView, codeViewSize) != 0)
+				continue;
+			const auto* getter = image + build.getterRva;
+			g_dxgiGetterAddress.store(getter, std::memory_order_release);
 			g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Supported), std::memory_order_release);
-			return image;
+			return getter;
 		}
 	}
 	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unsupported), std::memory_order_release);
@@ -2151,8 +2165,8 @@ static const BYTE* GetSupportedDXGIModule() noexcept
 
 static ID3D12CommandQueue* GetPrivateD3D12PresentQueue(IDXGISwapChain* chain)
 {
-	const auto* image = GetSupportedDXGIModule();
-	if (!image)
+	const auto* expectedMethod = GetVerifiedDXGIGetterAddress();
+	if (!expectedMethod)
 		return nullptr;
 
 	// IDXGISwapChainInternal slots 0-2 are IUnknown. AcquireBuffer and
@@ -2166,7 +2180,7 @@ static ID3D12CommandQueue* GetPrivateD3D12PresentQueue(IDXGISwapChain* chain)
 	// may expose the same IID with its own vtable.
 	const auto* const* vtable = *reinterpret_cast<const void* const* const*>(internal.Get());
 	const void* method = vtable[5];
-	if (method != image + 0x6f40)
+	if (method != expectedMethod)
 		return nullptr;
 
 	using GetCurrentCommandQueue = HRESULT (STDMETHODCALLTYPE*)(IUnknown*, REFIID, void**);

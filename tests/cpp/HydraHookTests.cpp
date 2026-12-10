@@ -1880,7 +1880,10 @@ static void TestD3D12ResizeQueues()
         {
             const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
             const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-            expectedPrivateGetter = nt->FileHeader.TimeDateStamp == 0xa95b76fb;
+            const auto timestamp = nt->FileHeader.TimeDateStamp;
+            expectedPrivateGetter = timestamp == 0xa95b76fb || timestamp == 0x8bbaf764;
+            std::printf("DXGI PE timestamp 0x%08lx, verified getter expected: %s\n",
+                static_cast<unsigned long>(timestamp), expectedPrivateGetter ? "yes" : "no");
         }
 #endif
         resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
@@ -1902,6 +1905,8 @@ static void TestD3D12ResizeQueues()
             {
                 resolved.Attach(HydraHookEngineGetVerifiedD3D12CommandQueue(chain.Get()));
                 Check(resolved.Get() == second.Get(), "late lookup reflects queue reassignment", __FILE__, __LINE__);
+                if (g_failures == 0)
+                    std::puts("Verified late lookup returned both presentation queues in order");
             }
         }
     }
@@ -2061,8 +2066,13 @@ static void TestD3D12ResizeQueues()
         checkRgb(DXGI_FORMAT_R16G16B16A16_FLOAT, 8, halfBytes, 1, 1, halfExpected);
     }
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--d3d12-resize-queues") == 0)
+    {
+        TestD3D12ResizeQueues();
+        return g_failures == 0 ? 0 : 1;
+    }
     TestInitHelpers();
     TestSrwLock();
     Check(HydraHookEngineGetVerifiedD3D12CommandQueue(nullptr) == nullptr,

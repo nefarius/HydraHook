@@ -224,7 +224,8 @@ HYDRAHOOK_API ID3D12CommandQueue* HydraHookEngineGetD3D12CommandQueue(
  * @brief Returns the verified direct queue for the current D3D12 back buffer.
  *
  * Uses the exact creation or uniform resize association, or the current-buffer
- * lookup on supported DXGI builds. Call in pre-present before submitting work.
+ * lookup on x64 DXGI builds whose PDB signature and getter address match. Call in
+ * pre-present before submitting work.
  * @param[in] pSwapChain The swap chain being presented.
  * @return The queue with AddRef, or NULL when no exact association is available.
  *         Caller must Release.
