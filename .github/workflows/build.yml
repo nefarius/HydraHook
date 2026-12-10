@@ -121,6 +121,7 @@ jobs:
             bin/x64/HydraHook-D3D12CaptureProbe.dll
             bin/x64/HydraHook-LaunchCaptureProbe.exe
             bin/x64/HydraHook-LocksmithLab.exe
+            bin/x64/HydraHookTests.exe
           if-no-files-found: error
 
       - name: Build standalone HydraHook.dll
