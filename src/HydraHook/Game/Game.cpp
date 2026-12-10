@@ -99,6 +99,12 @@ enum class DxgiModuleStatus : std::uint32_t
 static std::atomic<std::uint32_t> g_dxgiModuleStatus{static_cast<std::uint32_t>(DxgiModuleStatus::Unknown)};
 static std::atomic<const BYTE*> g_dxgiGetterAddress{nullptr};
 
+static void ResetDxgiModuleCache() noexcept
+{
+	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unknown), std::memory_order_relaxed);
+	g_dxgiGetterAddress.store(nullptr, std::memory_order_relaxed);
+}
+
 #if defined(_M_X64) && !defined(_M_ARM64EC)
 static SRWLOCK g_dxgiCatalogLock = SRWLOCK_INIT;
 static hydrahook::dxgi::CatalogReadQueue g_dxgiCatalog;
@@ -106,16 +112,13 @@ static thread_local bool g_releasingDxgiCatalogReference = false;
 
 static DWORD WINAPI ReadDxgiCatalogOnWorker(void* context)
 {
-	for (;;)
+	std::optional<std::uint64_t> generation;
 	{
-		std::optional<std::uint64_t> generation;
-		{
-			SrwExclusiveLock lock(&g_dxgiCatalogLock);
-			generation = g_dxgiCatalog.Begin();
-		}
-		if (!generation)
-			break;
-
+		SrwExclusiveLock lock(&g_dxgiCatalogLock);
+		generation = g_dxgiCatalog.Claim();
+	}
+	while (generation)
+	{
 		std::optional<hydrahook::dxgi::CatalogEntry> entry;
 		try
 		{
@@ -127,8 +130,7 @@ static DWORD WINAPI ReadDxgiCatalogOnWorker(void* context)
 		}
 
 		SrwExclusiveLock lock(&g_dxgiCatalogLock);
-		if (!g_dxgiCatalog.Finish(*generation, entry))
-			break;
+		generation = g_dxgiCatalog.Finish(*generation, entry);
 	}
 	g_releasingDxgiCatalogReference = true;
 	FreeLibraryAndExitThread(static_cast<HMODULE>(context), 0);
@@ -136,12 +138,17 @@ static DWORD WINAPI ReadDxgiCatalogOnWorker(void* context)
 
 static void StartDxgiCatalogRead(bool enabled)
 {
+	std::optional<std::uint64_t> launch;
 	{
 		SrwExclusiveLock lock(&g_dxgiCatalogLock);
-		if (!g_dxgiCatalog.Request(enabled))
-			return;
+		launch = g_dxgiCatalog.Request(enabled);
+		ResetDxgiModuleCache();
 	}
+	if (!launch)
+		return;
 
+	// Only the new thread claims ownership. A later rehook can retry if
+	// startup is interrupted before the reader reaches its entry point.
 	// The separate module reference protects a stalled reader after engine shutdown.
 	HMODULE module = nullptr;
 	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -158,15 +165,9 @@ static void StartDxgiCatalogRead(bool enabled)
 		g_releasingDxgiCatalogReference = false;
 	}
 	SrwExclusiveLock lock(&g_dxgiCatalogLock);
-	g_dxgiCatalog.StartFailed();
+	g_dxgiCatalog.StartFailed(*launch);
 }
 #endif
-
-static void ResetDxgiModuleCache() noexcept
-{
-	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::Unknown), std::memory_order_relaxed);
-	g_dxgiGetterAddress.store(nullptr, std::memory_order_relaxed);
-}
 
 static void RecordD3D12SwapChainQueue(IDXGISwapChain* chain, ID3D12CommandQueue* queue)
 {
@@ -522,7 +523,12 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	engine = reinterpret_cast<PHYDRAHOOK_ENGINE>(Params);
 	g_announce.reset_all();
 #ifndef HYDRAHOOK_NO_D3D12
-	ResetDxgiModuleCache();
+	{
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+		SrwExclusiveLock lock(&g_dxgiCatalogLock);
+#endif
+		ResetDxgiModuleCache();
+	}
 #endif
 	HydraHookLoggingEnableAsync();
 	BindChannelLoggers();
@@ -1154,7 +1160,6 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	// uses recorded and built-in associations while that read is pending.
 #if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
 	StartDxgiCatalogRead(config.Direct3D.HookDirect3D12 != FALSE);
-	ResetDxgiModuleCache();
 #endif
 
 	// D3D10, D3D11, and D3D12 share the same DXGI CDXGISwapChain implementation.
@@ -2195,7 +2200,12 @@ static const BYTE* GetVerifiedDXGIGetterAddress() noexcept
 		return nullptr;
 
 	SrwSharedLock lock(&g_dxgiCatalogLock);
-	const auto* getter = status == DxgiModuleStatus::WaitingForCatalog ? nullptr :
+	const auto current = static_cast<DxgiModuleStatus>(g_dxgiModuleStatus.load(std::memory_order_acquire));
+	if (current == DxgiModuleStatus::Supported)
+		return g_dxgiGetterAddress.load(std::memory_order_acquire);
+	if (current == DxgiModuleStatus::Unsupported)
+		return nullptr;
+	const auto* getter = current == DxgiModuleStatus::WaitingForCatalog ? nullptr :
 		hydrahook::dxgi::FindGetter(image, builds);
 	if (!getter)
 	{

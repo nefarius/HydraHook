@@ -1860,21 +1860,27 @@ static void TestDxgiCatalogReadQueue()
 {
     using namespace hydrahook::dxgi;
     CatalogReadQueue queue;
-    Check(queue.Request(true), "first catalog request starts a worker", __FILE__, __LINE__);
-    const auto first = queue.Begin();
-    Check(first.has_value(), "first worker has a read to perform", __FILE__, __LINE__);
+    const auto abandoned = queue.Request(true);
+    Check(abandoned.has_value(), "first catalog request permits a launch", __FILE__, __LINE__);
+    queue.Request(false);
+    const auto restart = queue.Request(true);
+    Check(restart && restart != abandoned, "rehook can launch after an interrupted startup", __FILE__, __LINE__);
+    if (abandoned)
+        queue.StartFailed(*abandoned);
+    const auto first = queue.Claim();
+    Check(first && first == restart && !queue.Claim(), "only a running thread claims the latest request", __FILE__, __LINE__);
     queue.Request(false);
     Check(!queue.Request(true) && queue.Pending(), "rehook leaves a fresh request on the existing worker", __FILE__, __LINE__);
-    Check(first && queue.Finish(*first, CatalogEntry{{}, 1}) && !queue.Entry(),
+    const auto second = first ? queue.Finish(*first, CatalogEntry{{}, 1}) : std::nullopt;
+    Check(second && !queue.Entry(),
         "result from before rehook is discarded and a reread is requested", __FILE__, __LINE__);
-    const auto second = queue.Begin();
     Check(second && second != first, "worker reads the new generation", __FILE__, __LINE__);
     Check(second && !queue.Finish(*second, CatalogEntry{{}, 2}) &&
         queue.Entry() && queue.Entry()->GetterRva == 2 && !queue.Pending(),
         "only the fresh read becomes available after rehook", __FILE__, __LINE__);
 
-    Check(queue.Request(true), "a completed worker permits a new request", __FILE__, __LINE__);
-    const auto third = queue.Begin();
+    Check(queue.Request(true).has_value(), "a completed worker permits a new request", __FILE__, __LINE__);
+    const auto third = queue.Claim();
     queue.Request(false);
     Check(third && !queue.Finish(*third, CatalogEntry{{}, 3}) && !queue.Entry() && !queue.Pending(),
         "shutdown discards the read and ends the worker without retrying", __FILE__, __LINE__);

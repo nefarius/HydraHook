@@ -23,40 +23,39 @@ namespace hydrahook::dxgi
 	class CatalogReadQueue
 	{
 	public:
-		bool Request(bool enabled) noexcept
+		std::optional<std::uint64_t> Request(bool enabled) noexcept
 		{
 			++generation_;
 			pending_ = enabled;
 			entry_.reset();
-			if (!enabled || active_)
-				return false;
-			active_ = true;
-			return true;
-		}
-
-		std::optional<std::uint64_t> Begin() noexcept
-		{
-			if (pending_)
+			if (enabled && !active_)
 				return generation_;
-			active_ = false;
 			return std::nullopt;
 		}
 
-		bool Finish(std::uint64_t generation, std::optional<CatalogEntry> entry) noexcept
+		std::optional<std::uint64_t> Claim() noexcept
+		{
+			if (!pending_ || active_)
+				return std::nullopt;
+			active_ = true;
+			return generation_;
+		}
+
+		std::optional<std::uint64_t> Finish(std::uint64_t generation, std::optional<CatalogEntry> entry) noexcept
 		{
 			if (pending_ && generation != generation_)
-				return true;
+				return generation_;
 			if (pending_)
 				entry_ = entry;
 			pending_ = false;
 			active_ = false;
-			return false;
+			return std::nullopt;
 		}
 
-		void StartFailed() noexcept
+		void StartFailed(std::uint64_t generation) noexcept
 		{
-			pending_ = false;
-			active_ = false;
+			if (generation_ == generation && !active_)
+				pending_ = false;
 		}
 
 		bool Pending() const noexcept { return pending_; }
