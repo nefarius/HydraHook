@@ -18,6 +18,57 @@ namespace hydrahook::dxgi
 		std::uint32_t GetterRva;
 	};
 
+	// Caller serializes these operations. One worker consumes the latest
+	// request. A rehook replaces the request, even while a read is in flight.
+	class CatalogReadQueue
+	{
+	public:
+		bool Request(bool enabled) noexcept
+		{
+			++generation_;
+			pending_ = enabled;
+			entry_.reset();
+			if (!enabled || active_)
+				return false;
+			active_ = true;
+			return true;
+		}
+
+		std::optional<std::uint64_t> Begin() noexcept
+		{
+			if (pending_)
+				return generation_;
+			active_ = false;
+			return std::nullopt;
+		}
+
+		bool Finish(std::uint64_t generation, std::optional<CatalogEntry> entry) noexcept
+		{
+			if (pending_ && generation != generation_)
+				return true;
+			if (pending_)
+				entry_ = entry;
+			pending_ = false;
+			active_ = false;
+			return false;
+		}
+
+		void StartFailed() noexcept
+		{
+			pending_ = false;
+			active_ = false;
+		}
+
+		bool Pending() const noexcept { return pending_; }
+		const std::optional<CatalogEntry>& Entry() const noexcept { return entry_; }
+
+	private:
+		std::optional<CatalogEntry> entry_;
+		std::uint64_t generation_ = 0;
+		bool pending_ = false;
+		bool active_ = false;
+	};
+
 	// The unsigned parser is also used by the isolated publishing test. Only
 	// ReadSignedCatalog supplies entries to the running engine.
 	std::optional<CatalogEntry> ParseCatalog(std::span<const std::uint8_t> file);

@@ -1856,6 +1856,30 @@ static void TestDxgiCatalog()
     Check(!hydrahook::dxgi::ParseCatalog(file), "reject executable catalog sections", __FILE__, __LINE__);
 }
 
+static void TestDxgiCatalogReadQueue()
+{
+    using namespace hydrahook::dxgi;
+    CatalogReadQueue queue;
+    Check(queue.Request(true), "first catalog request starts a worker", __FILE__, __LINE__);
+    const auto first = queue.Begin();
+    Check(first.has_value(), "first worker has a read to perform", __FILE__, __LINE__);
+    queue.Request(false);
+    Check(!queue.Request(true) && queue.Pending(), "rehook leaves a fresh request on the existing worker", __FILE__, __LINE__);
+    Check(first && queue.Finish(*first, CatalogEntry{{}, 1}) && !queue.Entry(),
+        "result from before rehook is discarded and a reread is requested", __FILE__, __LINE__);
+    const auto second = queue.Begin();
+    Check(second && second != first, "worker reads the new generation", __FILE__, __LINE__);
+    Check(second && !queue.Finish(*second, CatalogEntry{{}, 2}) &&
+        queue.Entry() && queue.Entry()->GetterRva == 2 && !queue.Pending(),
+        "only the fresh read becomes available after rehook", __FILE__, __LINE__);
+
+    Check(queue.Request(true), "a completed worker permits a new request", __FILE__, __LINE__);
+    const auto third = queue.Begin();
+    queue.Request(false);
+    Check(third && !queue.Finish(*third, CatalogEntry{{}, 3}) && !queue.Entry() && !queue.Pending(),
+        "shutdown discards the read and ends the worker without retrying", __FILE__, __LINE__);
+}
+
 static void TestD3D12ResizeQueues(const hydrahook::dxgi::CatalogEntry* candidate = nullptr)
 {
     D3D12ResizePreExtension pre{};
@@ -2196,6 +2220,7 @@ int main(int argc, char** argv)
         return 2;
     }
     TestDxgiCatalog();
+    TestDxgiCatalogReadQueue();
     TestInitHelpers();
     TestSrwLock();
     Check(HydraHookEngineGetVerifiedD3D12CommandQueue(nullptr) == nullptr,

@@ -101,81 +101,64 @@ static std::atomic<const BYTE*> g_dxgiGetterAddress{nullptr};
 
 #if defined(_M_X64) && !defined(_M_ARM64EC)
 static SRWLOCK g_dxgiCatalogLock = SRWLOCK_INIT;
-struct DxgiCatalogRead
-{
-	std::optional<hydrahook::dxgi::CatalogEntry> entry;
-	std::atomic<bool> complete{false};
-};
-
-struct DxgiCatalogTask
-{
-	std::shared_ptr<DxgiCatalogRead> result;
-	HMODULE module = nullptr;
-};
-
-static std::shared_ptr<DxgiCatalogRead> g_dxgiCatalog;
-static std::atomic_flag g_dxgiCatalogReadInFlight;
+static hydrahook::dxgi::CatalogReadQueue g_dxgiCatalog;
 static thread_local bool g_releasingDxgiCatalogReference = false;
 
 static DWORD WINAPI ReadDxgiCatalogOnWorker(void* context)
 {
-	HMODULE module;
+	for (;;)
 	{
-		std::unique_ptr<DxgiCatalogTask> task(static_cast<DxgiCatalogTask*>(context));
-		module = task->module;
+		std::optional<std::uint64_t> generation;
+		{
+			SrwExclusiveLock lock(&g_dxgiCatalogLock);
+			generation = g_dxgiCatalog.Begin();
+		}
+		if (!generation)
+			break;
+
+		std::optional<hydrahook::dxgi::CatalogEntry> entry;
 		try
 		{
-			task->result->entry = hydrahook::dxgi::ReadUserCatalog();
+			entry = hydrahook::dxgi::ReadUserCatalog();
 		}
 		catch (const std::exception&)
 		{
 			// A catalog read failure leaves the built-in support available.
 		}
-		task->result->complete.store(true, std::memory_order_release);
+
+		SrwExclusiveLock lock(&g_dxgiCatalogLock);
+		if (!g_dxgiCatalog.Finish(*generation, entry))
+			break;
 	}
-	g_dxgiCatalogReadInFlight.clear(std::memory_order_release);
 	g_releasingDxgiCatalogReference = true;
-	FreeLibraryAndExitThread(module, 0);
+	FreeLibraryAndExitThread(static_cast<HMODULE>(context), 0);
 }
 
-static std::shared_ptr<DxgiCatalogRead> StartDxgiCatalogRead()
+static void StartDxgiCatalogRead(bool enabled)
 {
-	// A stalled read must not leave one worker behind per rehook.
-	if (g_dxgiCatalogReadInFlight.test_and_set(std::memory_order_acq_rel))
-		return {};
-	std::unique_ptr<DxgiCatalogTask> task;
-	std::shared_ptr<DxgiCatalogRead> result;
-	try
 	{
-		result = std::make_shared<DxgiCatalogRead>();
-		task = std::make_unique<DxgiCatalogTask>(DxgiCatalogTask{result});
-	}
-	catch (const std::bad_alloc&)
-	{
-		g_dxgiCatalogReadInFlight.clear(std::memory_order_release);
-		return {};
-	}
-	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-		reinterpret_cast<LPCWSTR>(&ReadDxgiCatalogOnWorker), &task->module))
-	{
-		g_dxgiCatalogReadInFlight.clear(std::memory_order_release);
-		return {};
+		SrwExclusiveLock lock(&g_dxgiCatalogLock);
+		if (!g_dxgiCatalog.Request(enabled))
+			return;
 	}
 
 	// The separate module reference protects a stalled reader after engine shutdown.
-	auto* const context = task.release();
-	const HANDLE thread = CreateThread(nullptr, 0, ReadDxgiCatalogOnWorker, context, 0, nullptr);
-	if (!thread)
+	HMODULE module = nullptr;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+		reinterpret_cast<LPCWSTR>(&ReadDxgiCatalogOnWorker), &module))
 	{
-		task.reset(context);
+		const HANDLE thread = CreateThread(nullptr, 0, ReadDxgiCatalogOnWorker, module, 0, nullptr);
+		if (thread)
+		{
+			CloseHandle(thread);
+			return;
+		}
 		g_releasingDxgiCatalogReference = true;
-		FreeLibrary(task->module);
+		FreeLibrary(module);
 		g_releasingDxgiCatalogReference = false;
-		g_dxgiCatalogReadInFlight.clear(std::memory_order_release);
-		return {};
 	}
-	CloseHandle(thread);
-	return result;
+	SrwExclusiveLock lock(&g_dxgiCatalogLock);
+	g_dxgiCatalog.StartFailed();
 }
 #endif
 
@@ -229,7 +212,7 @@ static void D3D12_ReleaseQueueMaps()
 		queue->Release();
 #if defined(_M_X64) && !defined(_M_ARM64EC)
 	SrwExclusiveLock catalogLock(&g_dxgiCatalogLock);
-	g_dxgiCatalog.reset();
+	g_dxgiCatalog.Request(false);
 #endif
 	ResetDxgiModuleCache();
 }
@@ -1170,12 +1153,8 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	// Factory capture is active before the optional read starts. Present
 	// uses recorded and built-in associations while that read is pending.
 #if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
-	{
-		auto catalog = config.Direct3D.HookDirect3D12 ? StartDxgiCatalogRead() : nullptr;
-		SrwExclusiveLock lock(&g_dxgiCatalogLock);
-		g_dxgiCatalog = std::move(catalog);
-		ResetDxgiModuleCache();
-	}
+	StartDxgiCatalogRead(config.Direct3D.HookDirect3D12 != FALSE);
+	ResetDxgiModuleCache();
 #endif
 
 	// D3D10, D3D11, and D3D12 share the same DXGI CDXGISwapChain implementation.
@@ -2218,15 +2197,15 @@ static const BYTE* GetVerifiedDXGIGetterAddress() noexcept
 	SrwSharedLock lock(&g_dxgiCatalogLock);
 	const auto* getter = status == DxgiModuleStatus::WaitingForCatalog ? nullptr :
 		hydrahook::dxgi::FindGetter(image, builds);
-	if (!getter && g_dxgiCatalog)
+	if (!getter)
 	{
-		if (!g_dxgiCatalog->complete.load(std::memory_order_acquire))
+		if (g_dxgiCatalog.Pending())
 		{
 			g_dxgiModuleStatus.store(static_cast<std::uint32_t>(DxgiModuleStatus::WaitingForCatalog), std::memory_order_release);
 			return nullptr;
 		}
-		if (g_dxgiCatalog->entry)
-			getter = hydrahook::dxgi::FindGetter(image, std::span(&*g_dxgiCatalog->entry, 1));
+		if (const auto& entry = g_dxgiCatalog.Entry())
+			getter = hydrahook::dxgi::FindGetter(image, std::span(&*entry, 1));
 	}
 	g_dxgiGetterAddress.store(getter, std::memory_order_release);
 	g_dxgiModuleStatus.store(static_cast<std::uint32_t>(getter ? DxgiModuleStatus::Supported : DxgiModuleStatus::Unsupported),
