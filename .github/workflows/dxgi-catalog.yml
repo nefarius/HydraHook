@@ -22,7 +22,7 @@ on:
         options:
           - hosted
           - dedicated
-        default: dedicated
+        default: hosted
 
 concurrency:
   group: dxgi-catalog-publish
