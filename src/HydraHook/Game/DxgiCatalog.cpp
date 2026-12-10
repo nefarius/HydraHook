@@ -198,7 +198,7 @@ namespace hydrahook::dxgi
 				name.find_first_of(L":/\\") != std::wstring::npos)
 				return std::nullopt;
 			local /= component;
-			const HANDLE handle = CreateFileW(local.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+			const HANDLE handle = CreateFileW(local.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
 				OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 			if (handle == INVALID_HANDLE_VALUE)
 				return std::nullopt;
