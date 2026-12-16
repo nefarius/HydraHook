@@ -613,6 +613,34 @@ namespace
 		Check(run.Active() && !run.ReplacingPick(), "the runner returns to auto mode with the learned route");
 	}
 
+	void TestLinkedBoundaryProbe()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		Learner::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {1, 3, 0, 0, 0, 0}, 1};
+		const auto settle = [&] {
+			(void)learner.Observe(reading, time += 200ms);
+			return learner.Observe(reading, time += 200ms);
+		};
+		(void)settle();
+		learner.Key('D', time + 1ms);
+		reading.positions[1] = 2;
+		const auto learned = settle();
+		Check(learned && learned->learned == 1, "the inward move on plate two is known");
+
+		// A replacement pick resets plate two to its limit. Plate one may push it past +3.
+		reading.positions[1] = 3;
+		learner.PickBroke({reading.positions, 2, 'D'});
+		const auto retry = settle();
+		Check(retry && retry->hint == Hint{1, 1, 'D', 0},
+			"clear a linked boundary with a known move before probing another plate");
+		learner.Key('D', time + 1ms);
+		reading.positions[1] = 2;
+		const auto probe = settle();
+		Check(probe && probe->hint == Hint{0, 1, 'A', 0}, "probe once linked pins have room");
+	}
+
 	void TestResumeAndAlternateProbe()
 	{
 		using namespace std::chrono_literals;
@@ -664,6 +692,7 @@ int main()
 	TestAutoRun();
 	TestAutoInputLimits();
 	TestAutoPickRecovery();
+	TestLinkedBoundaryProbe();
 	TestResumeAndAlternateProbe();
 	std::cout << "Locksmith solver and vision tests passed\n";
 }

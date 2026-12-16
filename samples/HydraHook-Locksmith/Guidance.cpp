@@ -5,6 +5,7 @@
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace locksmith
@@ -228,7 +229,7 @@ namespace locksmith
 			return;
 		}
 
-		// Take the shortest available route to a legal position for another probe.
+		// Breadth-first order breaks ties between equally risky probes.
 		struct PositionToProbe
 		{
 			State state;
@@ -236,25 +237,31 @@ namespace locksmith
 		};
 		std::set<State> seen{state};
 		std::vector<PositionToProbe> frontier{{state, {}}};
-		std::optional<std::pair<unsigned, int>> retryRisk;
+		const bool recovering = std::ranges::any_of(model_.breaks, [](unsigned count) { return count != 0; });
+		std::optional<std::tuple<bool, int, unsigned, int>> retryRisk;
 		for (std::size_t i = 0; i < frontier.size() && !stop.stop_requested(); ++i)
 		{
 			const auto current = frontier[i];
+			const int limitsReached = static_cast<int>(std::ranges::count_if(current.state,
+				[](Position pin) { return std::abs(pin) == 3; }));
 			for (ActionId action = 0; action < actionCount; ++action)
 			{
 				const int dest = current.state[action / 2] + (action % 2 ? -1 : 1);
 				if (!model_.actions[action] && dest >= -3 && dest <= 3 && !model_.blocked[action].contains(current.state))
 				{
 					const auto breaks = model_.breaks[action];
-					if (breaks == 0)
+					// The selected pin is already checked. Any other pin at a limit
+					// could reject the tap through an as-yet unknown link.
+					const int exposed = recovering ? limitsReached - (std::abs(current.state[action / 2]) == 3) : 0;
+					if (breaks == 0 && exposed == 0)
 					{
 						next_ = current.first.value_or(action);
 						return;
 					}
-					// If every remaining probe has broken a pick, prefer states with room for linked pins to move.
-					const int distance = std::accumulate(current.state.begin(), current.state.end(), 0,
+					// Keep the shortest route for untried probes with equal exposure.
+					const int distance = breaks == 0 ? 0 : std::accumulate(current.state.begin(), current.state.end(), 0,
 						[](int total, Position pin) { return total + std::abs(pin); });
-					const auto risk = std::pair{breaks, distance};
+					const auto risk = std::tuple{breaks != 0, exposed, breaks, distance};
 					if (!retryRisk || risk < *retryRisk)
 					{
 						next_ = current.first.value_or(action);
