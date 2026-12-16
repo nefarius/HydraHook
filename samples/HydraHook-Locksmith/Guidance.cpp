@@ -297,7 +297,13 @@ namespace locksmith
 		missing_ = 0;
 		if (std::ranges::all_of(reading.positions, [](Position p) { return p == 0; }))
 		{
-			Reset();
+			if (replacingPick)
+			{
+				previous_.reset();
+				stable_.reset();
+			}
+			else
+				Reset();
 			return {};
 		}
 		const Sample sample{reading.positions, *reading.selected};
@@ -364,7 +370,11 @@ namespace locksmith
 		breakConfirmed_ = true;
 		lastBreak_ = PickBreak{pending_->before, pending_->selected, pending_->key};
 		if (++breaks_ >= 3)
+		{
+			// Stop input immediately, but allow the last replacement animation to finish.
+			recoveryUntil_ = captured + std::chrono::seconds(6);
 			Stop();
+		}
 		return lastBreak_;
 	}
 

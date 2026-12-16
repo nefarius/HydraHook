@@ -593,13 +593,13 @@ namespace
 			const auto broken = run.ObservePick(reading, time);
 			if (broken)
 				learner.PickBroke(*broken);
-			const auto view = learner.Observe(reading, time, {}, run.ReplacingPick());
+			const auto view = learner.Observe(reading, time, {}, run.ReplacingPick(time));
 			return run.Step(reading, view, time, time + 1ms, true);
 		};
 		reading.selected.reset();
 		(void)sample();
 		reading.pickCounter = vision::PickCounter{0xff00u};
-		Check(!sample() && run.ReplacingPick(), "the changed badge pauses further taps");
+		Check(!sample() && run.ReplacingPick(time), "the changed badge pauses further taps");
 		Check(!sample(), "the confirmed break waits for the replacement");
 		const auto pins = reading.positions;
 		reading.status = vision::Status::NoMatch;
@@ -610,7 +610,58 @@ namespace
 		reading.positions = pins;
 		reading.selected = 5;
 		Check(!sample() && sample() == 'W', "the replacement resumes from the reset selection");
-		Check(run.Active() && !run.ReplacingPick(), "the runner returns to auto mode with the learned route");
+		Check(run.Active() && !run.ReplacingPick(time), "the runner returns to auto mode with the learned route");
+	}
+
+	void TestThirdBreakReset()
+	{
+		using namespace std::chrono_literals;
+		AutoRun run;
+		Learner learner;
+		AutoRun::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		const auto sample = [&] {
+			time += 200ms;
+			if (const auto broken = run.ObservePick(reading, time))
+				learner.PickBroke(*broken);
+			return learner.Observe(reading, time, {}, run.ReplacingPick(time));
+		};
+		(void)sample();
+		(void)sample();
+		learner.Key('A', time);
+		reading.positions = {-1, 1, 0, 0, 0, 0};
+		(void)sample();
+		(void)sample();
+		run.Start();
+		reading.pickCounter = vision::PickCounter{0xffu};
+		for (std::size_t plate = 2; plate <= 4; ++plate)
+		{
+			reading.selected = plate;
+			const LearningView probe{.hint = Hint{plate, plate, 'D', 0}, .plateCount = 6};
+			time += 200ms;
+			Check(run.Step(reading, probe, time, time + 1ms, true) == 'D', "send a distinct probe");
+			learner.Key('D', time + 1ms);
+			reading.pickCounter = vision::PickCounter{plate == 3 ? 0xffu : 0xff00u};
+			(void)sample();
+			const auto confirmed = sample();
+			(void)run.Step(reading, confirmed, time, time + 1ms, false);
+			const auto settled = sample();
+			(void)run.Step(reading, settled, time, time + 1ms, false);
+		}
+		Check(!run.Active() && run.ReplacingPick(time), "third break stops input while preserving recovery");
+		reading.status = vision::Status::NoMatch;
+		for (int i = 0; i < 6; ++i)
+			(void)sample();
+		reading.status = vision::Status::Recognized;
+		reading.positions.assign(6, 0);
+		(void)sample();
+		reading.positions = {-2, 2, 0, 0, 0, 0};
+		(void)sample();
+		const auto reset = sample();
+		Check(reset && reset->learned == 1 && reset->hint == Hint{0, 4, 'A', 2},
+			"replan from reset pins with the original effect and unchanged selection");
+		Check(!run.Step(reading, reset, time, time + 1ms, true) && !run.ReplacingPick(time + 6s),
+			"recovery expires without restarting auto input");
 	}
 
 	void TestLinkedBoundaryProbe()
@@ -692,6 +743,7 @@ int main()
 	TestAutoRun();
 	TestAutoInputLimits();
 	TestAutoPickRecovery();
+	TestThirdBreakReset();
 	TestLinkedBoundaryProbe();
 	TestResumeAndAlternateProbe();
 	std::cout << "Locksmith solver and vision tests passed\n";

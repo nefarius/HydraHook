@@ -64,7 +64,10 @@ namespace locksmith
 		void Stop() { active_ = false; }
 		bool Active() const { return active_; }
 		bool InputLimitReached() const { return inputLimitReached_; }
-		bool ReplacingPick() const { return active_ && replacingPick_; }
+		bool ReplacingPick(Time captured) const
+		{
+			return (active_ && replacingPick_) || (recoveryUntil_ && captured < *recoveryUntil_);
+		}
 		std::optional<PickBreak> ObservePick(const vision::Reading& reading, Time captured);
 		void Expire(Time now);
 		std::optional<char> Step(const vision::Reading& reading, const std::optional<LearningView>& view,
@@ -83,6 +86,7 @@ namespace locksmith
 		std::optional<Pending> pending_;
 		std::optional<vision::PickCounter> replacementCounter_;
 		std::optional<PickBreak> lastBreak_;
+		std::optional<Time> recoveryUntil_;
 		State previousPositions_;
 		std::optional<std::size_t> previousSelected_;
 		bool lockMissing_ = false;

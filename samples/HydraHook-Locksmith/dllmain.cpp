@@ -383,10 +383,10 @@ namespace
 								}
 							}
 							broken = s->automatic.ObservePick(reading, frameTime);
-							replacingPick = s->automatic.ReplacingPick();
+							replacingPick = s->automatic.ReplacingPick(frameTime);
 							if (broken)
 								HydraHookEngineLogInfo("Locksmith detected a pick break on plate %zu, %c; %s",
-									broken->plate + 1, broken->key, replacingPick ? "waiting for a replacement" : "auto recovery limit reached");
+									broken->plate + 1, broken->key, s->automatic.Active() ? "waiting for a replacement" : "auto recovery limit reached");
 						}
 					}
 					std::optional<locksmith::LearningView> view;
