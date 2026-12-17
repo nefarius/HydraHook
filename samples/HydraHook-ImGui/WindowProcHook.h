@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <new>
 #include <string>
 #include <unordered_map>
 
@@ -46,13 +47,48 @@ inline int OverlayButton(UINT msg, WPARAM wParam, bool* down)
 	}
 }
 
+// A window-thread close invalidates decisions from frames already in flight.
+// Keep the epoch and flags together so a stale frame cannot retake input.
+class OverlayInputState
+{
+	static constexpr uint64_t Accept = 1, Exclusive = 2, Closing = 4, Epoch = 8;
+	std::atomic<uint64_t> state_{};
+
+public:
+	uint64_t Snapshot() const { return state_.load(); }
+	bool Accepts() const { return (Snapshot() & Accept) != 0; }
+	bool OwnsInput() const { return (Snapshot() & Exclusive) != 0; }
+	static bool CloseRequested(uint64_t snapshot) { return (snapshot & Closing) != 0; }
+
+	void Close()
+	{
+		auto old = Snapshot();
+		while (!state_.compare_exchange_weak(old, ((old & ~(Epoch - 1)) + Epoch) | Closing)) {}
+	}
+
+	// True when the caller must deliver a release to the window.
+	bool Publish(uint64_t snapshot, bool accept, bool exclusive)
+	{
+		const auto flags = accept ? Accept | (exclusive ? Exclusive : 0) : 0;
+		const auto next = (snapshot & ~(Epoch - 1)) | flags;
+		const bool release = CloseRequested(snapshot) || ((snapshot & Accept) && !accept);
+		return state_.compare_exchange_strong(snapshot, next) && release;
+	}
+};
+
 // Track legacy and raw presses separately. Focus changes do not imply a
 // release. A new legacy down (without the repeat bit) establishes a new owner.
 class OverlayKeyOwnership
 {
 	enum Owner : uint8_t { Unknown, Game, Overlay };
 	using Slot = std::atomic<Owner>;
-	Slot keys_[256]{}, buttons_[5]{}, rawKeys_[512]{}, rawButtons_[5]{};
+	Slot keys_[256]{}, buttons_[5]{};
+	struct RawDevice
+	{
+		Slot keys[512]{}, buttons[5]{};
+	};
+	std::mutex devicesMutex_;
+	std::unordered_map<HANDLE, RawDevice> devices_;
 
 	static bool Press(Slot& slot, bool exclusive, bool repeat)
 	{
@@ -70,16 +106,29 @@ class OverlayKeyOwnership
 public:
 	bool FilterRaw(const RAWINPUT& input, bool exclusive)
 	{
+		if (input.header.dwType != RIM_TYPEKEYBOARD && input.header.dwType != RIM_TYPEMOUSE)
+			return false;
+		if (input.header.dwType == RIM_TYPEMOUSE && !input.data.mouse.usButtonFlags)
+			return exclusive;
+		std::lock_guard<std::mutex> lock(devicesMutex_);
+		RawDevice* tracked{};
+		try
+		{
+			tracked = &devices_[input.header.hDevice];
+		}
+		catch (const std::bad_alloc&)
+		{
+			return exclusive;
+		}
+		auto& device = *tracked;
 		if (input.header.dwType == RIM_TYPEKEYBOARD)
 		{
 			const auto& key = input.data.keyboard;
 			if (key.VKey >= 256)
 				return exclusive;
-			auto& owner = rawKeys_[key.VKey + ((key.Flags & RI_KEY_E0) ? 256 : 0)];
+			auto& owner = device.keys[key.VKey + ((key.Flags & RI_KEY_E0) ? 256 : 0)];
 			return (key.Flags & RI_KEY_BREAK) ? Release(owner, exclusive) : Press(owner, exclusive, true);
 		}
-		if (input.header.dwType != RIM_TYPEMOUSE)
-			return false;
 		// WM_INPUT is indivisible. A game-owned release takes precedence
 		// over motion or another button change in the same mouse report.
 		const auto flags = input.data.mouse.usButtonFlags;
@@ -88,7 +137,7 @@ public:
 		{
 			if (flags & (RI_MOUSE_BUTTON_1_UP << (2 * i)))
 			{
-				const bool owned = Release(rawButtons_[i], exclusive);
+				const bool owned = Release(device.buttons[i], exclusive);
 				forwardRelease |= !owned;
 				suppress |= owned;
 			}
@@ -97,12 +146,18 @@ public:
 		// All downs in this report go to the same recipient as its ups.
 		for (unsigned i = 0; i < 5; ++i)
 			if (flags & (RI_MOUSE_BUTTON_1_DOWN << (2 * i)))
-				Press(rawButtons_[i], consumed, false);
+				Press(device.buttons[i], consumed, false);
 		return consumed;
 	}
 
 	bool Filter(UINT msg, WPARAM key, LPARAM param, bool exclusive, bool* shortcut = nullptr)
 	{
+		if (msg == WM_INPUT_DEVICE_CHANGE && key == GIDC_REMOVAL)
+		{
+			std::lock_guard<std::mutex> lock(devicesMutex_);
+			devices_.erase(reinterpret_cast<HANDLE>(param));
+			return false;
+		}
 		if (msg == WM_INPUT)
 		{
 			RAWINPUT input{};

@@ -1045,6 +1045,20 @@ namespace
                 seenUserData = userData;
                 return 0x55;
             }, &marker);
+            OverlayInputState ownership;
+            ownership.Publish(ownership.Snapshot(), true, true);
+            const auto stalled = ownership.Snapshot();
+            ownership.Close();
+            ownership.Publish(stalled, true, true);
+            Check(!ownership.Accepts() && !ownership.OwnsInput() &&
+                  OverlayInputState::CloseRequested(ownership.Snapshot()),
+                  "stalled Present cannot reverse shortcut", __FILE__, __LINE__);
+            Check(ownership.Publish(ownership.Snapshot(), false, false),
+                  "resumed frame finishes the release", __FILE__, __LINE__);
+            ownership.Publish(stalled, true, true);
+            Check(!ownership.Accepts(), "retired frame cannot restore input after release", __FILE__, __LINE__);
+            ownership.Publish(ownership.Snapshot(), true, true);
+            Check(ownership.OwnsInput(), "new frame can reopen panel", __FILE__, __LINE__);
             OverlayKeyOwnership keys;
             Check(!keys.Filter(WM_KEYDOWN, VK_SHIFT, 0, false) && !keys.Filter(WM_KEYUP, VK_SHIFT, 0, true),
                   "release a game modifier held when controls opened", __FILE__, __LINE__);
@@ -1085,6 +1099,27 @@ namespace
                 Check(keys.FilterRaw(packet, !panel) == panel, "mixed report follows release", __FILE__, __LINE__);
                 packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_2_UP;
                 Check(keys.FilterRaw(packet, !panel) == panel, "mixed report pairs second release", __FILE__, __LINE__);
+            }
+            for (const auto type : {RIM_TYPEMOUSE, RIM_TYPEKEYBOARD})
+            {
+                packet = {};
+                packet.header.dwType = type;
+                if (type == RIM_TYPEMOUSE)
+                    packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_DOWN;
+                else
+                    packet.data.keyboard.VKey = 'A';
+                packet.header.hDevice = w1;
+                Check(!keys.FilterRaw(packet, false), "first device down", __FILE__, __LINE__);
+                packet.header.hDevice = w2;
+                Check(keys.FilterRaw(packet, true), "second device down", __FILE__, __LINE__);
+                if (type == RIM_TYPEMOUSE)
+                    packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_UP;
+                else
+                    packet.data.keyboard.Flags = RI_KEY_BREAK;
+                packet.header.hDevice = w1;
+                Check(!keys.FilterRaw(packet, true), "first device release", __FILE__, __LINE__);
+                packet.header.hDevice = w2;
+                Check(keys.FilterRaw(packet, false), "second device release", __FILE__, __LINE__);
             }
             packet.header.dwType = RIM_TYPEHID;
             Check(!keys.FilterRaw(packet, true), "preserve raw HID", __FILE__, __LINE__);

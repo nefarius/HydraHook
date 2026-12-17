@@ -69,11 +69,9 @@ struct OverlayHostContext
 	std::atomic<bool> resumeScene{};
 
 	// Set from the scene's OverlayFrameState::acceptInput. The window-proc hook only feeds ImGui while it is set.
-	std::atomic<bool> acceptInput{ false };
-	std::atomic<bool> exclusiveInput{ false };
+	OverlayInputState input;
 	OverlayKeyOwnership keys;
 	std::atomic<ULONGLONG> lastFrame{};
-	std::atomic<bool> closeRequested{};
 	std::atomic<HWND> inputWindow{ nullptr };
 	// Buttons this hook forwarded to ImGui, and whether that caused the Win32 backend to take capture.
 	std::atomic<uint32_t> forwardedButtons{ 0 };
@@ -315,10 +313,10 @@ static void DeliverPendingRelease(OverlayHostContext& ctx)
 static bool BeginOverlayFrame(OverlayHostContext& ctx)
 {
 	ctx.lastFrame.store(GetTickCount64());
-	const bool closeRequested = ctx.closeRequested.exchange(false);
+	const auto snapshot = ctx.input.Snapshot();
+	const bool closeRequested = OverlayInputState::CloseRequested(snapshot);
 	const OverlayFrameState state = UpdateOverlayState(ctx.scene, closeRequested);
-	ctx.exclusiveInput.store(state.acceptInput && state.exclusiveInput);
-	if ((ctx.acceptInput.exchange(state.acceptInput) && !state.acceptInput) || closeRequested)
+	if (ctx.input.Publish(snapshot, state.acceptInput, state.exclusiveInput))
 		RequestOverlayRelease(ctx);
 	DeliverPendingRelease(ctx);
 	return state.render;
@@ -577,7 +575,7 @@ void EvtHydraHookGameUnhooked(
 				if (!D3D12_WaitForGpu(*ctx, 1000))
 				{
 					HydraHookEngineLogError("Skipping D3D12 ImGui shutdown, context destruction, and resource release on unhook because GPU wait did not complete");
-					ctx->acceptInput.store(false);
+					ctx->input.Close();
 					return;
 				}
 				ImGui_ImplDX12_Shutdown();
@@ -606,7 +604,7 @@ void EvtHydraHookGameUnhooked(
 		D3D12_CleanupInitResources(*ctx);
 #endif
 
-		ctx->acceptInput.store(false);
+		ctx->input.Close();
 	}
 
 	// Window procedures are restored and drained and the render hooks are gone: nothing
@@ -1505,7 +1503,7 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 
 	// The Win32 backend queues most input and returns zero. An interactive
 	// scene can own those messages even outside its visible controls.
-	const bool exclusive = ctx.exclusiveInput.load() && !ctx.inputClosed.load();
+	const bool exclusive = ctx.input.OwnsInput() && !ctx.inputClosed.load();
 	bool shortcut = false;
 	consumed = ctx.keys.Filter(msg, wParam, lParam, exclusive, &shortcut);
 	// A stalled renderer cannot poll the panel shortcut. Return input on
@@ -1513,9 +1511,7 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 	if (exclusive && shortcut && GetTickCount64() - ctx.lastFrame.load() >= 500 &&
 		(::GetAsyncKeyState(VK_SHIFT) & 0x8000))
 	{
-		ctx.closeRequested.store(true);
-		ctx.exclusiveInput.store(false);
-		ctx.acceptInput.store(false);
+		ctx.input.Close();
 		ImGuiScope scope(ctx, std::chrono::milliseconds(5));
 		if (scope.owns_lock())
 			ReleaseOverlayInput(ctx, hWnd, 0, true);
@@ -1526,11 +1522,11 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 		return ::DefWindowProcW(hWnd, msg, wParam, lParam); // RIM_INPUT cleanup
 
 	// Hidden, waiting for a queued release, or tearing down: do not hand new input to ImGui.
-	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.acceptInput.load())
+	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.input.Accepts())
 		return 0;
 
 	ImGuiScope scope(ctx);
-	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.acceptInput.load()
+	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.input.Accepts()
 		|| !ImGui::GetCurrentContext() || !ImGui::GetIO().BackendPlatformUserData)
 		return 0;
 
