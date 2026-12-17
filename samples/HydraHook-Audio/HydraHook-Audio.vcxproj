@@ -183,6 +183,7 @@
     <ClInclude Include="..\HydraHook-ImGui\dllmain.h" />
     <ClInclude Include="..\HydraHook-ImGui\InitGuard.h" />
     <ClInclude Include="..\HydraHook-ImGui\KeyToggle.h" />
+    <ClInclude Include="StreamSelector.h" />
     <ClInclude Include="AudioBufferTracker.h" />
     <ClInclude Include="AudioDsp.h" />
     <ClInclude Include="AudioRingBuffer.h" />

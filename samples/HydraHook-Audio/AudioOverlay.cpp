@@ -6,6 +6,8 @@
 #include <HydraHook/Engine/HydraHookCoreAudio.h>
 #include "AudioBufferTracker.h"
 #include "SpectrumAnalyzer.h"
+#include "StreamSelector.h"
+#include <cstdio>
 #include <mutex>
 #include <new>
 
@@ -31,7 +33,10 @@ struct OverlaySceneContext
 
 	// Only the selected producer touches these fields.
 	std::atomic_flag producing{};
-	uint64_t selected{}, lastPacket{};
+	StreamSelector selector;
+	std::atomic<uint64_t> manual{}, dspTarget{};
+	std::atomic_flag publishing{};
+	StreamSelector published, display;
 	AudioDsp dsp;
 
 	// Render threads only.
@@ -105,19 +110,23 @@ namespace
 			f.ValidBitsPerSample, f.BlockAlign, true };
 		if (!fmt.Supported(frames) || scene->producing.test_and_set(std::memory_order_acquire))
 			return;
-		// Follow the first supported stream until it goes idle for one second.
-		// A competing callback never waits and cannot write to the ring or DSP.
-		const auto now = GetTickCount64();
-		if (scene->selected == f.StreamId || !scene->selected || now - scene->lastPacket >= 1000)
+		const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+		const auto previous = scene->selector.selected;
+		const auto manual = scene->manual.load();
+		if (scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent))
 		{
-			if (scene->selected != f.StreamId)
+			if (previous != f.StreamId)
 				scene->dsp = {};
-			scene->selected = f.StreamId;
-			scene->lastPacket = now;
 			scene->badge.store(Badge(f));
-			scene->dsp.Process(scene->ring, fmt, data, frames,
-				(flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0, scene->params.Snapshot());
+			auto settings = scene->params.Snapshot();
+			settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId;
+			scene->dsp.Process(scene->ring, fmt, data, frames, silent, settings);
 			scene->packets.fetch_add(1, std::memory_order_relaxed);
+		}
+		if (!scene->publishing.test_and_set(std::memory_order_acquire))
+		{
+			scene->published = scene->selector;
+			scene->publishing.clear(std::memory_order_release);
 		}
 		scene->producing.clear(std::memory_order_release);
 	}
@@ -208,6 +217,36 @@ namespace
 
 	void Controls(OverlaySceneContext& scene)
 	{
+		if (!scene.publishing.test_and_set(std::memory_order_acquire))
+		{
+			scene.display = scene.published;
+			scene.publishing.clear(std::memory_order_release);
+		}
+		const auto now = GetTickCount64();
+		const auto manual = scene.manual.load();
+		auto select = [&](uint64_t id) {
+			scene.params.enabled.store(false);
+			scene.dspTarget.store(0);
+			scene.manual.store(id);
+		};
+		char label[96];
+		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);
+		if (ImGui::BeginCombo("Stream", label))
+		{
+			if (ImGui::Selectable("Auto (follow signal)", !manual))
+				select(0);
+			for (const auto& stream : scene.display.streams)
+			{
+				if (!stream.id || now - stream.lastPacket >= 1000)
+					continue;
+				std::snprintf(label, sizeof(label), "#%llu RMS %.1f Peak %.1f dBFS###%llu",
+					stream.id, Db(stream.meter.rms), Db(stream.meter.peak), stream.id);
+				if (ImGui::Selectable(label, manual == stream.id))
+					select(stream.id);
+				ImGui::TextDisabled("%u packets, %u flagged silent", stream.packets, stream.silentPackets);
+			}
+			ImGui::EndCombo();
+		}
 		ImGui::SetNextItemWidth(100);
 		ImGui::Combo("FFT", &scene.resolution, "512\0" "1024\0" "2048\0");
 		ImGui::SameLine();
@@ -216,7 +255,11 @@ namespace
 		ImGui::Checkbox("Waveform", &scene.waveform);
 		if (ImGui::CollapsingHeader("In-place DSP"))
 		{
+			if (!scene.manual.load())
+				ImGui::TextDisabled("Select a stream to enable DSP");
+			ImGui::BeginDisabled(!scene.manual.load());
 			Check("Enable", scene.params.enabled);
+			scene.dspTarget.store(scene.params.enabled.load() ? scene.manual.load() : 0);
 			ImGui::SameLine();
 			Check("Mute", scene.params.mute);
 			if (ImGui::SliderFloat("Gain", &scene.gainDb, -36, 12, "%.1f dB", ImGuiSliderFlags_AlwaysClamp))
@@ -224,6 +267,7 @@ namespace
 			Check("Limiter", scene.params.limiter);
 			ImGui::SameLine();
 			Check("Night Mode", scene.params.night);
+			ImGui::EndDisabled();
 		}
 		ImGui::TextDisabled("%u packets   %u visualization frames dropped", scene.packets.load(), scene.ring.Dropped());
 	}

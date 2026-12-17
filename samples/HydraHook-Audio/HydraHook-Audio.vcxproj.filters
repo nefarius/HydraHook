@@ -32,6 +32,7 @@
     <ClInclude Include="..\HydraHook-ImGui\InitGuard.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="StreamSelector.h" />
     <ClInclude Include="AudioBufferTracker.h">
       <Filter>Header Files</Filter>
     </ClInclude>

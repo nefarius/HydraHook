@@ -1,4 +1,5 @@
 #include "AudioBufferTracker.h"
+#include "StreamSelector.h"
 #include "SpectrumAnalyzer.h"
 #include <stdexcept>
 
@@ -10,6 +11,25 @@ namespace
 	{
 		if (!condition)
 			throw std::runtime_error(message);
+	}
+
+	void Selection()
+	{
+		StreamSelector selector;
+		const Format fmt{Encoding::Float32, 48000, 2, 32, 32, 8, true};
+		float data[]{0.f, 0.f};
+		auto packet = [&](uint64_t id, uint64_t time, uint64_t manual = 0, bool silent = false) {
+			return selector.Observe(id, time, manual, fmt, silent ? nullptr :
+				reinterpret_cast<unsigned char*>(data), 1, silent);
+		};
+		Require(packet(1, 0), "initial zero stream");
+		data[1] = .5f;
+		Require(packet(2, 1), "audible second stream wins");
+		Require(!packet(1, 100), "short pause retains stream");
+		Require(packet(2, 490, 0, true), "silent flag ignores stale samples");
+		Require(packet(1, 501), "silent keepalive must not renew lease");
+		Require(!packet(1, 502, 2) && packet(2, 503, 2, true), "manual pin overrides activity");
+		Require(packet(1, 1100), "auto resumes after manual selection");
 	}
 
 	void Tracker()
@@ -168,6 +188,7 @@ namespace
 
 void RunAudioDspTests()
 {
+	Selection();
 	Tracker();
 	Ring();
 	Codecs();
