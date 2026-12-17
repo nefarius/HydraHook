@@ -127,6 +127,22 @@ namespace
         CHECK_AUDIO(format.IsExact && format.StreamId && format.SampleFormat == HydraHookArcPcm16);
         CHECK_AUDIO(format.ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE && format.StreamFlags == AUDCLNT_STREAMFLAGS_EVENTCALLBACK);
         const UINT64 original = format.StreamId;
+        CHECK_AUDIO(!format.PacketId);
+        const auto first = CoreAudioHooking::Acquire(render);
+        {
+            CoreAudioHooking::PacketScope post(first);
+            CHECK_AUDIO(HydraHookEngineGetARCFormat(render, &format) && format.PacketId == first.id && first.id);
+        }
+        CHECK_AUDIO(HydraHookEngineGetARCFormat(render, &format) && !format.PacketId);
+        // The engine observes both calls even if neither callback can run.
+        CHECK_AUDIO(CoreAudioHooking::Consume(render).id == first.id);
+        const auto second = CoreAudioHooking::Acquire(render);
+        {
+            CoreAudioHooking::PacketScope pre(CoreAudioHooking::Consume(render));
+            CHECK_AUDIO(HydraHookEngineGetARCFormat(render, &format) && format.PacketId == second.id);
+            CHECK_AUDIO(second.id && second.id != first.id);
+        }
+        CHECK_AUDIO(!CoreAudioHooking::Consume(render).id);
 
         // Address reuse must not carry the previous stream's identity or exactness.
         CoreAudioHooking::RecordInitialization(client, &mix, AUDCLNT_SHAREMODE_SHARED, 0);
@@ -176,11 +192,25 @@ namespace
         BOOL available{};
     };
     thread_local Observation got, released;
+    thread_local UINT64 acquiredId{}, releasingId{};
+
+    UINT64 PacketId(IAudioRenderClient* client)
+    {
+        HYDRAHOOK_ARC_FORMAT format;
+        HYDRAHOOK_ARC_FORMAT_INIT(&format);
+        return HydraHookEngineGetARCFormat(client, &format) ? format.PacketId : 0;
+    }
 
     void PostGet(IAudioRenderClient* client, UINT32 frames, BYTE**, PHYDRAHOOK_EVT_POST_EXTENSION post)
     {
         got = {client, frames};
         got.available = HydraHookEngineGetARCCallResult(post, &got.result);
+        acquiredId = PacketId(client);
+    }
+
+    void PreRelease(IAudioRenderClient* client, UINT32, DWORD, PHYDRAHOOK_EVT_PRE_EXTENSION)
+    {
+        releasingId = PacketId(client);
     }
 
     void PostRelease(IAudioRenderClient* client, UINT32 frames, DWORD flags, PHYDRAHOOK_EVT_POST_EXTENSION post)
@@ -218,6 +248,7 @@ namespace
         CHECK_AUDIO(FAILED(oversized));
         CHECK_AUDIO(got.client == render.Get() && got.frames == capacity + 1);
         CHECK_AUDIO(got.available && got.result == oversized);
+        CHECK_AUDIO(!acquiredId);
         if (SUCCEEDED(oversized))
         {
             render->ReleaseBuffer(0, AUDCLNT_BUFFERFLAGS_SILENT);
@@ -230,6 +261,7 @@ namespace
             return;
         const HRESULT release = render->ReleaseBuffer(1, AUDCLNT_BUFFERFLAGS_SILENT);
         CHECK_HR(release);
+        CHECK_AUDIO(acquiredId && acquiredId == releasingId && !PacketId(render.Get()));
         CHECK_AUDIO(got.client == render.Get() && got.frames == 1 && got.available && got.result == get);
         CHECK_AUDIO(released.client == render.Get() && released.frames == 1);
         CHECK_AUDIO(released.flags == AUDCLNT_BUFFERFLAGS_SILENT && released.available && released.result == release);
@@ -281,6 +313,7 @@ namespace
             HYDRAHOOK_ARC_EVENT_CALLBACKS callbacks;
             HYDRAHOOK_ARC_EVENT_CALLBACKS_INIT(&callbacks);
             callbacks.EvtHydraHookARCPostGetBuffer = PostGet;
+            callbacks.EvtHydraHookARCPreReleaseBuffer = PreRelease;
             callbacks.EvtHydraHookARCPostReleaseBuffer = PostRelease;
             HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
             ExerciseStream(client.Get(), mix.get(), render);

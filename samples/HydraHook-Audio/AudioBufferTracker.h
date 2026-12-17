@@ -14,19 +14,20 @@ namespace audio
 		{
 			std::atomic<const void*> client{};
 			uint64_t stream{};
+			uint64_t packet{};
 			unsigned char* data{};
 			uint32_t capacity{};
 		};
 		std::array<Slot, 32> slots_{};
 
 	public:
-		void Begin(const void* client, uint64_t stream, unsigned char* data, uint32_t capacity) noexcept
+		void Begin(const void* client, uint64_t stream, uint64_t packet, unsigned char* data, uint32_t capacity) noexcept
 		{
 			if (!client)
 				return;
 			// A successful new acquisition supersedes any missed release.
-			Take(client, 0, 0);
-			if (!stream || !data || !capacity)
+			Take(client, 0, 0, 0);
+			if (!stream || !packet || !data || !capacity)
 				return;
 			for (auto& slot : slots_)
 			{
@@ -36,6 +37,7 @@ namespace audio
 				if (slot.client.compare_exchange_strong(empty, &slot))
 				{
 					slot.stream = stream;
+					slot.packet = packet;
 					slot.data = data;
 					slot.capacity = capacity;
 					slot.client.store(client);
@@ -45,7 +47,7 @@ namespace audio
 		}
 
 		// Consume even discarded, oversized and mismatched releases.
-		unsigned char* Take(const void* client, uint64_t stream, uint32_t written) noexcept
+		unsigned char* Take(const void* client, uint64_t stream, uint64_t packet, uint32_t written) noexcept
 		{
 			if (!client)
 				return nullptr;
@@ -54,7 +56,7 @@ namespace audio
 				auto expected = client;
 				if (slot.client.load() != client || !slot.client.compare_exchange_strong(expected, &slot))
 					continue;
-				auto* data = slot.stream == stream && written && written <= slot.capacity
+				auto* data = slot.stream == stream && slot.packet == packet && written && written <= slot.capacity
 					? slot.data : nullptr;
 				slot.client.store(nullptr);
 				return data;

@@ -18,7 +18,7 @@ F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. 
 
 The first supported stream remains selected until idle for one second. This is not system loopback or a mix of every stream in the process. Supported formats are interleaved float32 and PCM8/16/24/32, up to 32 channels. Unsupported or unverified streams pass through unchanged. Silent packets contribute zeros without reading the buffer.
 
-The audio callback sends stereo frames through a bounded queue. A slow renderer drops visualization frames without delaying playback. The render thread computes the FFT. No samples are recorded to disk.
+The sample skips packets without matching stream and packet IDs, including when callback registration interrupts delivery. The audio callback sends stereo frames through a bounded queue. A slow renderer drops visualization frames without delaying playback. The render thread computes the FFT. No samples are recorded to disk.
 
 ## Build and test
 

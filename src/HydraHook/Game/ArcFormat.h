@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <atomic>
 #include "HydraHook/Engine/HydraHookCoreAudio.h"
 
 bool ParseArcFormat(const WAVEFORMATEX* wave, HYDRAHOOK_ARC_FORMAT& format) noexcept;
@@ -26,6 +27,45 @@ private:
 
 namespace CoreAudioHooking
 {
+	// WASAPI requires GetBuffer and ReleaseBuffer on the same thread. Track
+	// the actual calls even when the callback table cannot be acquired.
+	struct Packet
+	{
+		IAudioRenderClient* client{};
+		UINT64 id{};
+	};
+	inline thread_local Packet pending[32]{};
+	inline thread_local Packet current{};
+
+	inline Packet Consume(IAudioRenderClient* client) noexcept
+	{
+		for (auto& slot : pending)
+			if (slot.client == client)
+			{
+				const auto packet = slot;
+				slot = {};
+				return packet;
+			}
+		return {};
+	}
+
+	inline Packet Acquire(IAudioRenderClient* client) noexcept
+	{
+		static std::atomic<UINT64> sequence{};
+		Consume(client);
+		for (auto& slot : pending)
+			if (!slot.client)
+				return slot = {client, ++sequence};
+		return {}; // Never infer packet ownership on overflow.
+	}
+
+	struct PacketScope
+	{
+		Packet previous = current;
+		explicit PacketScope(Packet packet) noexcept { current = packet; }
+		~PacketScope() { current = previous; }
+	};
+
 	inline thread_local bool probing = false;
 	struct ProbeScope
 	{

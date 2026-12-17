@@ -82,8 +82,8 @@ namespace
 		const bool known = HydraHookEngineGetARCFormat(client, &f) != FALSE;
 		if (known && !f.IsExact)
 			scene->fallback.store(Badge(f));
-		const bool exact = known && f.IsExact && f.StreamId;
-		scene->tracker.Begin(client, exact ? f.StreamId : 0, exact && out ? *out : nullptr, frames);
+		const bool exact = known && f.IsExact && f.StreamId && f.PacketId;
+		scene->tracker.Begin(client, exact ? f.StreamId : 0, f.PacketId, exact && out ? *out : nullptr, frames);
 	}
 
 	void PreRelease(IAudioRenderClient* client, UINT32 frames, DWORD flags,
@@ -97,7 +97,7 @@ namespace
 		HYDRAHOOK_ARC_FORMAT f;
 		HYDRAHOOK_ARC_FORMAT_INIT(&f);
 		const bool exact = HydraHookEngineGetARCFormat(client, &f) && f.IsExact && f.StreamId;
-		auto* data = scene->tracker.Take(client, exact ? f.StreamId : 0, frames);
+		auto* data = scene->tracker.Take(client, exact ? f.StreamId : 0, f.PacketId, frames);
 		if (!exact || !data || (flags & ~static_cast<DWORD>(AUDCLNT_BUFFERFLAGS_SILENT)))
 			return;
 
@@ -284,7 +284,10 @@ void RenderScene(OverlaySceneContext* scene)
 	ImGui::GetIO().MouseDrawCursor = scene->interactive;
 	scene->cursorDirty = false;
 	if (!scene->visible)
+	{
+		ImGui::Render();
 		return;
+	}
 	Drain(*scene);
 	ImGui::SetNextWindowPos({16, 16}, ImGuiCond_FirstUseEver);
 	ImGui::SetNextWindowSize({400, 0});
@@ -311,4 +314,5 @@ void RenderScene(OverlaySceneContext* scene)
 			Controls(*scene);
 	}
 	ImGui::End();
+	ImGui::Render();
 }

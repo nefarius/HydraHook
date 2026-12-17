@@ -16,19 +16,23 @@ namespace
 	{
 		AudioBufferTracker tracker;
 		unsigned char a{}, b{};
-		tracker.Begin(&a, 1, &a, 8);
-		tracker.Begin(&b, 2, &b, 4);
-		Require(tracker.Take(&b, 2, 5) == nullptr, "Oversized release accepted");
-		Require(tracker.Take(&b, 2, 1) == nullptr, "Invalid release retained pointer");
-		Require(tracker.Take(&a, 1, 4) == &a, "Partial release lost across clients");
-		Require(tracker.Take(&a, 1, 4) == nullptr, "Duplicate release accepted");
-		tracker.Begin(&a, 1, &a, 8);
-		Require(tracker.Take(&a, 3, 8) == nullptr, "Reused client matched stale stream");
-		tracker.Begin(&a, 3, &b, 4);
-		tracker.Begin(&a, 4, &a, 8);
-		Require(tracker.Take(&a, 4, 8) == &a, "New acquisition did not replace missing release");
-		tracker.Begin(&a, 4, &a, 8);
-		Require(!tracker.Take(&a, 4, 0) && !tracker.Take(&a, 4, 1), "Discard retained pointer");
+		tracker.Begin(&a, 1, 10, &a, 8);
+		tracker.Begin(&b, 2, 11, &b, 4);
+		Require(tracker.Take(&b, 2, 11, 5) == nullptr, "Oversized release accepted");
+		Require(tracker.Take(&b, 2, 11, 1) == nullptr, "Invalid release retained pointer");
+		Require(tracker.Take(&a, 1, 10, 4) == &a, "Partial release lost across clients");
+		Require(tracker.Take(&a, 1, 10, 4) == nullptr, "Duplicate release accepted");
+		tracker.Begin(&a, 1, 12, &a, 8);
+		Require(tracker.Take(&a, 3, 12, 8) == nullptr, "Reused client matched stale stream");
+		tracker.Begin(&a, 3, 13, &b, 4);
+		tracker.Begin(&a, 4, 14, &a, 8);
+		Require(tracker.Take(&a, 4, 14, 8) == &a, "New acquisition did not replace missing release");
+		tracker.Begin(&a, 4, 15, &a, 8);
+		Require(!tracker.Take(&a, 4, 15, 0) && !tracker.Take(&a, 4, 15, 1), "Discard retained pointer");
+		tracker.Begin(&a, 4, 16, &a, 8);
+		Require(!tracker.Take(&a, 4, 17, 8), "Skipped release and acquisition reused expired packet");
+		tracker.Begin(&a, 4, 0, &a, 8);
+		Require(!tracker.Take(&a, 4, 0, 8), "Untracked packet accepted");
 	}
 
 	void Ring()

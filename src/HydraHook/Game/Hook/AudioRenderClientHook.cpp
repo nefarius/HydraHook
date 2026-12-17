@@ -119,12 +119,17 @@ CoreAudioHooking::AudioRenderClientHook::AudioRenderClientHook()
 	const auto arc = *reinterpret_cast<size_t**>(render.Get());
 	getBuffer = arc[3];
 	releaseBuffer = arc[4];
+}
+
+size_t CoreAudioHooking::AudioRenderClientHook::sharedInitializeTarget() const
+{
 	ComPtr<IAudioClient3> client3;
-	hr = client.As(&client3);
-	if (SUCCEEDED(hr))
-		initializeShared = (*reinterpret_cast<size_t**>(client3.Get()))[20];
-	else if (hr != E_NOINTERFACE)
+	const auto hr = client.As(&client3);
+	if (hr == E_NOINTERFACE)
+		return 0;
+	if (FAILED(hr))
 		throw ARCException("Failed to query IAudioClient3", hr);
+	return (*reinterpret_cast<size_t**>(client3.Get()))[20];
 }
 
 bool ParseArcFormat(const WAVEFORMATEX* wave, HYDRAHOOK_ARC_FORMAT& format) noexcept
@@ -263,7 +268,11 @@ bool CoreAudioHooking::LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FO
 		return false;
 	const auto* stream = render ? services.find(render) : nullptr;
 	if (stream && stream->IsExact)
+	{
 		format = *stream;
+		if (current.client == render)
+			format.PacketId = current.id;
+	}
 	else if (defaultMix.SampleFormat != HydraHookArcUnknown)
 		format = defaultMix;
 	else

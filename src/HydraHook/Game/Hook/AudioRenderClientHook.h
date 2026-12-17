@@ -53,6 +53,7 @@ namespace CoreAudioHooking
         AudioRenderClientHook& operator=(const AudioRenderClientHook&) = delete;
 
         HYDRAHOOK_ARC_FORMAT mix{};
-        size_t initialize{}, getService{}, initializeShared{}, getBuffer{}, releaseBuffer{};
+        size_t initialize{}, getService{}, getBuffer{}, releaseBuffer{};
+        size_t sharedInitializeTarget() const;
     };
 }

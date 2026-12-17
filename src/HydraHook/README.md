@@ -136,6 +136,10 @@ The optional [D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12R
 
 ### Core Audio stream lifetime
 
+Render buffer hooks install before optional format tracking. If tracking fails, existing callbacks remain available without exact formats. `GetService` installs last so partial tracking cannot publish exact formats.
+
+The engine assigns a packet ID on successful nonempty acquisition and consumes it on release, even if callback dispatch skips either call. WASAPI requires both calls on the same thread. Up to 32 outstanding clients per thread are tracked; overflow returns ID zero. Match the nonzero `PacketId` and `StreamId` from post-acquisition and pre-release before accessing a borrowed buffer. The audio tests cover skipped callbacks and live ID pairing.
+
 `CoreAudio.HookCoreAudio` enables WASAPI probing. The worker balances COM initialization and releases the mix format even if probing fails. Successful `IAudioClient::Initialize` and, where available, `IAudioClient3::InitializeSharedAudioStream` calls associate the parsed format with the client's COM identity. `GetService` associates that snapshot with the render client. Each table holds 128 entries and retains no COM references. A new initialization gets a new stream ID. Unhook clears associations after callbacks drain.
 
 Initialize `HYDRAHOOK_ARC_FORMAT` with `HYDRAHOOK_ARC_FORMAT_INIT`. `HydraHookEngineGetARCFormat` uses a nonblocking lookup. Only a successful result with `IsExact` permits interpreting sample bytes. A missing, unsupported or evicted stream can return the default endpoint mix for display only. A busy or unavailable lookup returns `FALSE`.

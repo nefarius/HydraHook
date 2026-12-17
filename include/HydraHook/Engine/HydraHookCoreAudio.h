@@ -65,6 +65,7 @@ typedef struct _HYDRAHOOK_ARC_FORMAT
     UINT32 StreamFlags;                   /**< Initialization flags for exact streams. */
     BOOL IsExact;                         /**< FALSE forbids using this layout to access buffers. */
     UINT64 StreamId;                      /**< Stream generation, zero for fallback. */
+    UINT64 PacketId;                      /**< Nonzero only during a tracked post-GetBuffer or matching pre-ReleaseBuffer. */
 } HYDRAHOOK_ARC_FORMAT, *PHYDRAHOOK_ARC_FORMAT;
 
 /** Initialize before querying a format. */
@@ -87,6 +88,8 @@ HYDRAHOOK_API BOOL HydraHookEngineGetARCCallResult(
 /** Query a live render client, or pass NULL for the default endpoint mix.
  * Returns FALSE if unavailable or busy. On TRUE, require IsExact before accessing
  * samples: the endpoint mix need not match a stream created before hooking.
+ * Before using a borrowed pointer, match both StreamId and nonzero PacketId
+ * across the two callbacks. Callback delivery can skip individual calls.
  */
 HYDRAHOOK_API BOOL HydraHookEngineGetARCFormat(
     _In_opt_ IAudioRenderClient* Client, _Inout_ PHYDRAHOOK_ARC_FORMAT Format);

@@ -272,24 +272,34 @@ struct ArcCallbacks
 	ArcCallbacks& operator=(const ArcCallbacks&) = delete;
 };
 
-template<class Target, class Pre, class Post, class... Args>
-static HRESULT DispatchArcBuffer(Target& target, Pre before, Post after, Args... args)
+template<bool Getting, class Target, class Pre, class Post, class Arg>
+static HRESULT DispatchArcBuffer(Target& target, Pre before, Post after,
+	IAudioRenderClient* client, UINT32 frames, Arg arg)
 {
 	HookActivityTracker::Guard guard;
 	const ArcCallbacks callbacks(guard.invoke);
+	CoreAudioHooking::PacketScope packet(CoreAudioHooking::Packet{});
+	if constexpr (!Getting)
+		CoreAudioHooking::current = CoreAudioHooking::Consume(client);
 	if (auto pre = callbacks.table.*before)
 	{
 		HYDRAHOOK_EVT_PRE_EXTENSION extension;
 		HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&extension, engine, callbacks.context);
-		pre(args..., &extension);
+		pre(client, frames, arg, &extension);
 	}
-	const HRESULT result = target.call_orig(args...);
+	CoreAudioHooking::current = {};
+	const HRESULT result = target.call_orig(client, frames, arg);
+	if constexpr (Getting)
+	{
+		if (result == S_OK && frames)
+			CoreAudioHooking::current = CoreAudioHooking::Acquire(client);
+	}
 	if (auto post = callbacks.table.*after)
 	{
 		HYDRAHOOK_EVT_POST_EXTENSION extension;
 		HYDRAHOOK_EVT_POST_EXTENSION_INIT(&extension, engine, callbacks.context);
 		ArcPostCallbackScope scope(&extension, result);
-		post(args..., &extension);
+		post(client, frames, arg, &extension);
 	}
 	return result;
 }
@@ -1956,7 +1966,22 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			CoreAudioHooking::ProbeScope suppress;
 			const CoreAudioHooking::AudioRenderClientHook arc;
 			CoreAudioHooking::ResetFormats(arc.mix);
-			logger->info("Hooking Core Audio stream initialization and render buffers");
+			// Existing consumers must still receive packets if optional format
+			// tracking fails. Install GetService last so partial tracking can
+			// never publish an exact render format.
+			logger->info("Hooking Core Audio render buffers");
+			arcGetBufferHook.apply(arc.getBuffer, [](IAudioRenderClient* client, UINT32 frames, BYTE** data)
+			{
+				return DispatchArcBuffer<true>(arcGetBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreGetBuffer,
+					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostGetBuffer, client, frames, data);
+			});
+			arcReleaseBufferHook.apply(arc.releaseBuffer, [](IAudioRenderClient* client, UINT32 frames, DWORD flags)
+			{
+				return DispatchArcBuffer<false>(arcReleaseBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreReleaseBuffer,
+					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostReleaseBuffer, client, frames, flags);
+			});
+			logger->info("Hooking Core Audio stream initialization");
+			const auto sharedTarget = arc.sharedInitializeTarget();
 			arcInitializeHook.apply(arc.initialize, [](IAudioClient* client, AUDCLNT_SHAREMODE mode, DWORD flags,
 				REFERENCE_TIME duration, REFERENCE_TIME period, const WAVEFORMATEX* wave, LPCGUID session)
 			{
@@ -1966,9 +1991,9 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					CoreAudioHooking::RecordInitialization(ArcIdentity(client).Get(), wave, mode, flags);
 				return hr;
 			});
-			if (arc.initializeShared)
+			if (sharedTarget)
 			{
-				arcSharedHook.apply(arc.initializeShared, [](IAudioClient3* client, DWORD flags, UINT32 period,
+				arcSharedHook.apply(sharedTarget, [](IAudioClient3* client, DWORD flags, UINT32 period,
 					const WAVEFORMATEX* wave, LPCGUID session)
 				{
 					HookActivityTracker::Guard guard;
@@ -1987,20 +2012,13 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					CoreAudioHooking::RecordService(ArcIdentity(client).Get(), static_cast<IAudioRenderClient*>(*service));
 				return hr;
 			});
-			arcGetBufferHook.apply(arc.getBuffer, [](IAudioRenderClient* client, UINT32 frames, BYTE** data)
-			{
-				return DispatchArcBuffer(arcGetBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreGetBuffer,
-					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostGetBuffer, client, frames, data);
-			});
-			arcReleaseBufferHook.apply(arc.releaseBuffer, [](IAudioRenderClient* client, UINT32 frames, DWORD flags)
-			{
-				return DispatchArcBuffer(arcReleaseBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreReleaseBuffer,
-					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostReleaseBuffer, client, frames, flags);
-			});
 		}
 		catch (DetourException& ex)
 		{
-			logger->error("Hooking Core Audio (ARC) failed: {}", ex.what());
+			if (arcReleaseBufferHook.is_applied())
+				logger->warn("Core Audio format tracking unavailable; buffer callbacks remain active: {}", ex.what());
+			else
+				logger->error("Hooking Core Audio render buffers failed: {}", ex.what());
 		}
 		catch (ARCException& ex)
 		{
@@ -2070,11 +2088,11 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		// Detach in reverse (LIFO) installation order as defense-in-depth so any
 		// stacked Detours trampolines unwind cleanly.
 #ifndef HYDRAHOOK_NO_COREAUDIO
-		rm(arcReleaseBufferHook);
-		rm(arcGetBufferHook);
 		rm(arcServiceHook);
 		rm(arcSharedHook);
 		rm(arcInitializeHook);
+		rm(arcReleaseBufferHook);
+		rm(arcGetBufferHook);
 #endif
 
 		rm(swapChainResizeBuffers1Hook);
