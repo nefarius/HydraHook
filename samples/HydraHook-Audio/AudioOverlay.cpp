@@ -38,7 +38,24 @@ struct OverlaySceneContext
 	bool visible{true}, interactive{}, cursorDirty{}, curve{}, waveform{};
 	int resolution{1};
 	float gainDb{};
-	uint64_t lastDrain{};
+	// Only start/stop take this mutex. Cancellation never waits for a read.
+	std::mutex captureMutex;
+	static constexpr unsigned Owner = 1, Reader = 2;
+	std::atomic<unsigned> holders{};
+	HYDRAHOOK_PROCESS_AUDIO capture{};
+
+	void ReleaseCaptureHolder(unsigned bit)
+	{
+		auto handle = capture;
+		if (holders.fetch_and(~bit) == bit)
+			HydraHookProcessAudioStop(handle);
+	}
+
+	HRESULT captureStatus = S_FALSE;
+	UINT32 mixDropped{};
+	bool forceMix{}, usingMix{};
+	uint64_t lastDrain{}, lastMix{}, lastSignal{};
+	std::array<Stereo, 2048> direct{}, mix{};
 	std::array<Stereo, 2048> history{};
 	std::array<float, 2048> trace{};
 	SpectrumAnalyzer spectrum;
@@ -132,6 +149,7 @@ namespace
 
 	void Drain(OverlaySceneContext& scene)
 	{
+		bool directChanged = false;
 		std::array<Stereo, 2048> block;
 		const auto now = GetTickCount64();
 		for (int pass = 0; pass < 8; ++pass)
@@ -141,19 +159,52 @@ namespace
 			if (!count)
 				break;
 			scene.lastDrain = now;
-			auto& history = scene.history;
+			auto& history = scene.direct;
 			if (scene.rendered != source)
 			{
 				scene.rendered = source;
+				directChanged = true;
 				history.fill({});
-				scene.spectrum.level.fill(0);
-				scene.spectrum.hold.fill(0);
+				scene.lastSignal = 0;
 			}
 			std::move(history.begin() + count, history.end(), history.begin());
 			std::copy_n(block.begin(), count, history.end() - count);
 		}
 		if (now - scene.lastDrain > 100)
-			scene.history.fill({});
+			scene.direct.fill({});
+		if (std::ranges::any_of(scene.direct, [](Stereo frame) {
+			return std::abs(frame.left) > .0001f || std::abs(frame.right) > .0001f;
+		}))
+			scene.lastSignal = now;
+
+		std::array<HYDRAHOOK_AUDIO_FRAME, 2048> frames;
+		for (int pass = 0; pass < 8; ++pass)
+		{
+			UINT32 count{};
+			unsigned expected = OverlaySceneContext::Owner;
+			if (!scene.holders.compare_exchange_strong(expected, OverlaySceneContext::Owner | OverlaySceneContext::Reader))
+				break;
+			scene.captureStatus = HydraHookProcessAudioRead(scene.capture, frames.data(),
+				static_cast<UINT32>(frames.size()), &count, &scene.mixDropped);
+			scene.ReleaseCaptureHolder(OverlaySceneContext::Reader);
+			if (!count)
+				break;
+			scene.lastMix = now;
+			std::move(scene.mix.begin() + count, scene.mix.end(), scene.mix.begin());
+			std::transform(frames.begin(), frames.begin() + count, scene.mix.end() - count,
+				[](HYDRAHOOK_AUDIO_FRAME frame) { return Stereo{frame.Left / 32768.f, frame.Right / 32768.f}; });
+		}
+		if (now - scene.lastMix > 100)
+			scene.mix.fill({});
+		const bool wasMix = scene.usingMix;
+		scene.usingMix = scene.forceMix || (!scene.manual.load() && scene.lastMix &&
+			now - scene.lastMix < 1000 && (!scene.lastSignal || now - scene.lastSignal >= 500));
+		if (wasMix != scene.usingMix || (!scene.usingMix && directChanged))
+		{
+			scene.spectrum.level.fill(0);
+			scene.spectrum.hold.fill(0);
+		}
+		scene.history = scene.usingMix ? scene.mix : scene.direct;
 	}
 
 	float Height(float amplitude)
@@ -231,17 +282,27 @@ namespace
 		}
 		const auto now = GetTickCount64();
 		const auto manual = scene.manual.load();
-		auto select = [&](uint64_t id) {
+		auto select = [&](uint64_t id, bool mix = false) {
+			scene.forceMix = mix;
 			scene.dspTarget.store(0);
 			scene.manual.store(id);
 			scene.params.Bypass();
 		};
 		char label[96];
 		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);
-		if (ImGui::BeginCombo("Stream", label))
+		const char* source = label;
+		if (scene.forceMix)
+			source = "Game mix";
+		else if (!manual && scene.usingMix)
+			source = "Auto (game mix)";
+		else if (!manual && !scene.display.selected)
+			source = "Auto (waiting)";
+		if (ImGui::BeginCombo("Stream", source))
 		{
-			if (ImGui::Selectable("Auto (follow signal)", !manual))
+			if (ImGui::Selectable("Auto (follow signal)", !manual && !scene.forceMix))
 				select(0);
+			if (ImGui::Selectable("Game mix (read only)", scene.forceMix))
+				select(0, true);
 			for (const auto& stream : scene.display.streams)
 			{
 				if (!stream.id || now - stream.lastPacket >= 1000)
@@ -254,6 +315,10 @@ namespace
 			}
 			ImGui::EndCombo();
 		}
+		if (FAILED(scene.captureStatus))
+			ImGui::TextDisabled("Game mix unavailable (0x%08lX)", static_cast<unsigned long>(scene.captureStatus));
+		else
+			ImGui::TextDisabled("Game mix frames dropped: %u", scene.mixDropped);
 		ImGui::SetNextItemWidth(100);
 		ImGui::Combo("FFT", &scene.resolution, "512\0" "1024\0" "2048\0");
 		ImGui::SameLine();
@@ -283,21 +348,37 @@ namespace
 			Check("Night Mode", scene.params.night);
 			ImGui::EndDisabled();
 		}
-		ImGui::TextDisabled("%u packets   %u visualization frames dropped", scene.packets.load(), scene.ring.Dropped());
+		ImGui::TextDisabled("Direct: %u packets, %u frames dropped", scene.packets.load(), scene.ring.Dropped());
 	}
 }
 
 size_t OverlaySceneContextSize() { return sizeof(OverlaySceneContext); }
 void OverlaySceneConstruct(OverlaySceneContext* scene) { new (scene) OverlaySceneContext(); }
-void OverlaySceneDestroy(OverlaySceneContext* scene) { scene->~OverlaySceneContext(); }
+void OverlaySceneDestroy(OverlaySceneContext* scene)
+{
+	OnOverlayStopRequested(scene);
+	scene->~OverlaySceneContext();
+}
 
 void OnOverlayConfigureEngine(HYDRAHOOK_ENGINE_CONFIG& cfg)
 {
 	cfg.CoreAudio.HookCoreAudio = TRUE;
 }
 
-void OnOverlayEngineHooked(OverlaySceneContext*, PHYDRAHOOK_ENGINE engine)
+void OnOverlayEngineHooked(OverlaySceneContext* scene, PHYDRAHOOK_ENGINE engine)
 {
+	{
+		std::lock_guard lock(scene->captureMutex);
+		if (!scene->holders.load())
+		{
+			scene->lastMix = 0;
+			scene->mix.fill({});
+			scene->mixDropped = 0;
+			scene->captureStatus = HydraHookProcessAudioStart(&scene->capture);
+			if (SUCCEEDED(scene->captureStatus))
+				scene->holders.store(OverlaySceneContext::Owner);
+		}
+	}
 	HYDRAHOOK_ARC_EVENT_CALLBACKS callbacks;
 	HYDRAHOOK_ARC_EVENT_CALLBACKS_INIT(&callbacks);
 	callbacks.EvtHydraHookARCPostGetBuffer = PostGet;
@@ -305,10 +386,16 @@ void OnOverlayEngineHooked(OverlaySceneContext*, PHYDRAHOOK_ENGINE engine)
 	HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
 }
 
-OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool closeRequested)
 {
 	std::lock_guard lock(scene->ui);
-	if (scene->toggle.Poll(VK_F12))
+	const bool pressed = scene->toggle.Poll(VK_F12);
+	if (closeRequested)
+	{
+		scene->interactive = false;
+		scene->cursorDirty = true;
+	}
+	else if (pressed)
 	{
 		const auto modifiers = KeyToggle::CurrentModifiers();
 		if (modifiers == kKeyModShift)
@@ -325,7 +412,7 @@ OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
 	}
 	if (!scene->visible)
 		Drain(*scene);
-	return {scene->visible || scene->cursorDirty, scene->interactive};
+	return {scene->visible || scene->cursorDirty, scene->interactive, scene->interactive};
 }
 
 void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO& io)
@@ -335,6 +422,16 @@ void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO& io)
 }
 
 void OnOverlayShutdown(OverlaySceneContext*) {}
+
+void OnOverlayStopRequested(OverlaySceneContext* scene)
+{
+	std::lock_guard lock(scene->captureMutex);
+	if (scene->holders.load() & OverlaySceneContext::Owner)
+	{
+		HydraHookProcessAudioRequestStop(scene->capture);
+		scene->ReleaseCaptureHolder(OverlaySceneContext::Owner);
+	}
+}
 
 void RenderScene(OverlaySceneContext* scene)
 {
@@ -358,17 +455,26 @@ void RenderScene(OverlaySceneContext* scene)
 		if (!badge.rate || GetTickCount64() - scene->lastDrain >= 1000)
 			badge = scene->fallback.load();
 		constexpr const char* names[]{"Unknown", "Float32", "PCM8", "PCM16", "PCM24", "PCM32"};
-		if (badge.rate)
+		if (scene->usingMix)
+		{
+			if (FAILED(scene->captureStatus))
+				ImGui::TextUnformatted("Game mix unavailable");
+			else if (!scene->lastMix || GetTickCount64() - scene->lastMix >= 1000)
+				ImGui::TextUnformatted("Waiting for game mix");
+			else
+				ImGui::TextUnformatted("48000 Hz  2 ch  PCM16  |  Game mix");
+		}
+		else if (badge.rate)
 			ImGui::Text("%u Hz  %u ch  %s  |  %s", badge.rate, static_cast<unsigned>(badge.channels),
 				names[badge.encoding], badge.exact ? "Exact" : "Mix fallback (no PCM)");
 		else
 			ImGui::TextDisabled("Waiting for a supported WASAPI stream");
-		if (badge.exact)
+		if (!scene->usingMix && badge.exact)
 			ImGui::TextDisabled("Metering #%llu", scene->rendered.id);
 		const auto target = scene->manual.load();
-		if (target && (!badge.exact || target != scene->rendered.id))
+		if (target && (scene->usingMix || !badge.exact || target != scene->rendered.id))
 			ImGui::TextDisabled("Waiting for stream #%llu", target);
-		Spectrum(*scene, badge.rate ? badge.rate : 48000);
+		Spectrum(*scene, scene->usingMix || !badge.rate ? 48000 : badge.rate);
 		MeterRow("L", Meter::Measure(scene->history, &Stereo::left));
 		MeterRow("R", Meter::Measure(scene->history, &Stereo::right));
 		ImGui::TextDisabled("F12 HUD  |  Shift+F12 controls  |  DSP %s",

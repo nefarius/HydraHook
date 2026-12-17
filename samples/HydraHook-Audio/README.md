@@ -1,14 +1,14 @@
 # HydraHook-Audio
 
-Visualize one WASAPI output stream in a Direct3D application and optionally process its samples before playback.
+Visualize the game mix or one WASAPI output stream in a Direct3D application and optionally process its samples before playback.
 
 ## Quick start
 
 1. On Windows 10 or 11, extract `HydraHook-Audio.dll` from the [release archive](https://github.com/nefarius/HydraHook/releases) matching your application's architecture. D3D9/9Ex, 10 and 11 support x86 and x64; D3D12 requires x64.
-2. In your own test application, load the DLL with `LoadLibraryW` before opening the audio stream. Allow the hook worker to finish initialization. If audio is already running, reopen the stream after the overlay appears.
+2. In your own test application, load the DLL with `LoadLibraryW` before opening the audio stream. Allow the hook worker to finish initialization. For existing playback on Windows build 20348 or later, Auto uses process loopback when no audible verified stream is available for 500 ms. Choose **Game mix** to follow the process and its children continuously. This 48 kHz stereo PCM16 source is read-only.
 3. Play audio. **Exact** identifies a verified stream. **Mix fallback (no PCM)** shows the default endpoint format for reference only. No buffer is read or modified in that state.
 
-F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. The passive HUD does not take input.
+F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. While controls are open, the overlay consumes keyboard and mouse window messages across the game window, including raw keyboard and mouse input. Button and key releases follow the original press across panel changes, with separate tracking per raw device. Releases with no observed press go to the game. Input capture starts after the renderer accepts a panel draw for the original window. D3D12 also checks the queue and back buffer. Windows delivers a raw mouse report as a unit. A game-owned release takes priority, so the game also receives any motion, presses or panel-owned releases in that report. A panel-owned release otherwise suppresses the whole report. New presses follow the recipient of the report. After 500 ms without a frame, Shift+F12 can return control through the window thread. Unhook signals cancellation even during a stalled mix read. The last reader or owner releases the handle. Rehooking a retained scene starts a fresh game mix. The passive HUD does not take input.
 
 - Choose a 512, 1024 or 2048 frame Hann window, bars or curve, and an optional left-channel waveform. The 48 bands span 20 Hz–20 kHz; only frequencies resolved by the FFT below Nyquist contribute.
 - The meters show post-processing stereo RMS and peak in dBFS. Mono feeds both sides; multichannel visualization averages alternating channels, sharing an odd last channel. This is not a speaker-aware surround mix.
@@ -16,7 +16,7 @@ F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. 
 
 ## Limits
 
-The HUD identifies the metered stream and shows pending manual switches. Auto follows audible verified streams with a 500 ms hold during quiet passages. Open the Stream list to compare pre-DSP RMS, peak and silent packet counts for up to 16 streams. If all meters are busy when a manually selected stream returns, it replaces the least recently updated meter. Select a stream manually to enable DSP. Changing the selection disables processing and resets Night Mode compression, even when returning to the same stream. If another stream is being metered, pinned DSP continues and skips visualization for that packet. This is not system loopback or a mix of every stream in the process. Supported formats are interleaved float32 and PCM8/16/24/32, up to 32 channels. Unsupported or unverified streams pass through unchanged. Silent packets contribute zeros without reading the buffer.
+The HUD identifies the metered stream and shows pending manual switches. Auto follows audible verified streams with a 500 ms hold during quiet passages. Open the Stream list to compare pre-DSP RMS, peak and silent packet counts for up to 16 streams. If all meters are busy when a manually selected stream returns, it replaces the least recently updated meter. Select a stream manually to enable DSP. Changing the selection disables processing and resets Night Mode compression, even when returning to the same stream. If another stream is being metered, pinned DSP continues and skips visualization for that packet. The individual stream list only includes formats verified through initialization and service acquisition. Game mix capture runs independently of that list. Supported formats are interleaved float32 and PCM8/16/24/32, up to 32 channels. Unsupported or unverified streams pass through unchanged. Silent packets contribute zeros without reading the buffer.
 
 The sample skips packets without matching stream and packet IDs, including when callback registration interrupts delivery. The audio callback sends stereo frames through a bounded queue. A slow renderer drops visualization frames without delaying playback. The render thread computes the FFT. No samples are recorded to disk.
 

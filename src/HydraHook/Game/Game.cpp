@@ -82,6 +82,8 @@ using namespace HydraHook::Core::Exceptions;
 //
 #include <spdlog/spdlog.h>
 
+thread_local bool g_releasingWorkerReference = false;
+
 #ifndef HYDRAHOOK_NO_D3D12
 static SRWLOCK g_d3d12QueueMapLock = SRWLOCK_INIT;
 static std::unordered_map<IDXGISwapChain*, ID3D12CommandQueue*> g_d3d12SwapChainToQueue;
@@ -108,7 +110,6 @@ static void ResetDxgiModuleCache() noexcept
 #if defined(_M_X64) && !defined(_M_ARM64EC)
 static SRWLOCK g_dxgiCatalogLock = SRWLOCK_INIT;
 static hydrahook::dxgi::CatalogReadQueue g_dxgiCatalog;
-static thread_local bool g_releasingDxgiCatalogReference = false;
 
 static DWORD WINAPI ReadDxgiCatalogOnWorker(void* context)
 {
@@ -132,7 +133,7 @@ static DWORD WINAPI ReadDxgiCatalogOnWorker(void* context)
 		SrwExclusiveLock lock(&g_dxgiCatalogLock);
 		generation = g_dxgiCatalog.Finish(*generation, entry);
 	}
-	g_releasingDxgiCatalogReference = true;
+	g_releasingWorkerReference = true;
 	FreeLibraryAndExitThread(static_cast<HMODULE>(context), 0);
 }
 
@@ -160,9 +161,9 @@ static void StartDxgiCatalogRead(bool enabled)
 			CloseHandle(thread);
 			return;
 		}
-		g_releasingDxgiCatalogReference = true;
+		g_releasingWorkerReference = true;
 		FreeLibrary(module);
-		g_releasingDxgiCatalogReference = false;
+		g_releasingWorkerReference = false;
 	}
 	SrwExclusiveLock lock(&g_dxgiCatalogLock);
 	g_dxgiCatalog.StartFailed(*launch);
@@ -735,10 +736,8 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			g_freeLibraryTarget.store(engine->DllModule, std::memory_order_release);
 			g_freeLibraryHook.apply((size_t)FreeLibrary, [](HMODULE hLibModule) -> BOOL
 			{
-#if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
-				if (g_releasingDxgiCatalogReference)
+				if (g_releasingWorkerReference)
 					return g_freeLibraryHook.call_orig(hLibModule);
-#endif
 				if (hLibModule == g_freeLibraryTarget.load(std::memory_order_acquire))
 				{
 					// Look up the engine in the destruction path. Other FreeLibrary calls

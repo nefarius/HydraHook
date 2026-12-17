@@ -1037,13 +1037,131 @@ namespace
             static std::atomic<void*> seenUserData{ nullptr };
             int marker = 0;
             seenUserData = nullptr;
-            hook.SetMessageHandler([](void* userData, HWND, UINT msg, WPARAM, LPARAM) -> LRESULT
+            hook.SetMessageHandler([](void* userData, HWND, UINT msg, WPARAM, LPARAM param, bool& consumed) -> LRESULT
             {
+                consumed = IsOverlayInput(msg, param);
                 if (msg != WM_APP + 20)
                     return 0;
                 seenUserData = userData;
                 return 0x55;
             }, &marker);
+            OverlayInputState ownership;
+            ownership.Publish(ownership.Snapshot(), true, true);
+            const auto stalled = ownership.Snapshot();
+            ownership.Close();
+            ownership.Publish(stalled, true, true);
+            Check(!ownership.Accepts() && !ownership.OwnsInput() &&
+                  OverlayInputState::CloseRequested(ownership.Snapshot()),
+                  "stalled Present cannot reverse shortcut", __FILE__, __LINE__);
+            Check(ownership.Publish(ownership.Snapshot(), false, false),
+                  "resumed frame finishes the release", __FILE__, __LINE__);
+            ownership.Publish(stalled, true, true);
+            Check(!ownership.Accepts(), "retired frame cannot restore input after release", __FILE__, __LINE__);
+            ownership.Publish(ownership.Snapshot(), true, true);
+            Check(ownership.OwnsInput(), "new frame can reopen panel", __FILE__, __LINE__);
+            DeferredKeyReleases releases;
+            releases.Queue(VK_RETURN, 0x001C0001);
+            releases.Queue(VK_RETURN, 0x011C0001);
+            unsigned delivered = 0;
+            releases.Drain([&](WPARAM key, LPARAM flags) {
+                Check(key == VK_RETURN && (flags & 0x00FF0000) == 0x001C0000,
+                      "deferred key and scan code preserved", __FILE__, __LINE__);
+                delivered |= (flags & (1L << 24)) ? 2u : 1u;
+            });
+            Check(delivered == 3, "main and keypad Enter released independently", __FILE__, __LINE__);
+            releases.Drain([](WPARAM, LPARAM) {
+                Check(false, "deferred key released only once", __FILE__, __LINE__);
+            });
+            OverlayKeyOwnership keys;
+            Check(!keys.Filter(WM_KEYUP, 'B', 0, true) && !keys.Filter(WM_RBUTTONUP, 0, 0, true),
+                  "game releases from before hook installation", __FILE__, __LINE__);
+            Check(keys.Filter(WM_KEYDOWN, 'B', 1L << 30, true) && !keys.Filter(WM_KEYUP, 'B', 0, true),
+                  "repeat of a pre-hook press preserves the game release", __FILE__, __LINE__);
+            Check(!keys.Filter(WM_KEYDOWN, VK_SHIFT, 0, false) && !keys.Filter(WM_KEYUP, VK_SHIFT, 0, true),
+                  "release a game modifier held when controls opened", __FILE__, __LINE__);
+            Check(keys.Filter(WM_KEYDOWN, VK_RETURN, 0, true) && keys.Filter(WM_KEYUP, VK_RETURN, 0, false),
+                  "a panel key release stays suppressed after closing", __FILE__, __LINE__);
+            Check(!keys.Filter(WM_LBUTTONDOWN, 0, 0, false) && !keys.Filter(WM_LBUTTONUP, 0, 0, true),
+                  "game mouse release after opening", __FILE__, __LINE__);
+            Check(keys.Filter(WM_XBUTTONDBLCLK, MAKEWPARAM(0, XBUTTON2), 0, true) &&
+                  !keys.Filter(WM_KILLFOCUS, 0, 0, true) &&
+                  keys.Filter(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), 0, false),
+                  "panel X button release after closing", __FILE__, __LINE__);
+            Check(keys.Filter(WM_KEYDOWN, 'A', 0, true) && !keys.Filter(WM_KILLFOCUS, 0, 0, false) &&
+                  keys.Filter(WM_KEYUP, 'A', 0, false), "focus loss preserves release", __FILE__, __LINE__);
+            RAWINPUT packet{};
+            packet.header.dwType = RIM_TYPEKEYBOARD;
+            packet.data.keyboard.VKey = VK_RETURN;
+            packet.data.keyboard.Flags = RI_KEY_BREAK;
+            Check(!keys.FilterRaw(packet, true), "pre-hook raw key release", __FILE__, __LINE__);
+            for (const bool panel : {false, true})
+            {
+                packet.data.keyboard.Flags = RI_KEY_E0;
+                Check(keys.FilterRaw(packet, panel) == panel, "raw key down", __FILE__, __LINE__);
+                packet.data.keyboard.Flags |= RI_KEY_BREAK;
+                Check(keys.FilterRaw(packet, !panel) == panel, "raw key release", __FILE__, __LINE__);
+            }
+            packet = {};
+            packet.header.dwType = RIM_TYPEMOUSE;
+            packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_2_UP;
+            Check(!keys.FilterRaw(packet, true), "pre-hook raw button release", __FILE__, __LINE__);
+            for (const bool panel : {false, true})
+            {
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_5_DOWN;
+                Check(keys.FilterRaw(packet, panel) == panel, "raw button down", __FILE__, __LINE__);
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_5_UP;
+                Check(keys.FilterRaw(packet, !panel) == panel, "raw button release", __FILE__, __LINE__);
+            }
+            for (const bool panel : {false, true})
+            {
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_DOWN;
+                Check(keys.FilterRaw(packet, panel) == panel, "mixed report initial down", __FILE__, __LINE__);
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_UP | RI_MOUSE_BUTTON_2_DOWN;
+                Check(keys.FilterRaw(packet, !panel) == panel, "mixed report follows release", __FILE__, __LINE__);
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_2_UP;
+                Check(keys.FilterRaw(packet, !panel) == panel, "mixed report pairs second release", __FILE__, __LINE__);
+            }
+            for (const auto type : {RIM_TYPEMOUSE, RIM_TYPEKEYBOARD})
+            {
+                packet = {};
+                packet.header.dwType = type;
+                if (type == RIM_TYPEMOUSE)
+                    packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_DOWN;
+                else
+                    packet.data.keyboard.VKey = 'A';
+                packet.header.hDevice = w1;
+                Check(!keys.FilterRaw(packet, false), "first device down", __FILE__, __LINE__);
+                packet.header.hDevice = w2;
+                Check(keys.FilterRaw(packet, true), "second device down", __FILE__, __LINE__);
+                if (type == RIM_TYPEMOUSE)
+                    packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_UP;
+                else
+                    packet.data.keyboard.Flags = RI_KEY_BREAK;
+                packet.header.hDevice = w1;
+                Check(!keys.FilterRaw(packet, true), "first device release", __FILE__, __LINE__);
+                packet.header.hDevice = w2;
+                Check(keys.FilterRaw(packet, false), "second device release", __FILE__, __LINE__);
+            }
+            packet.header.dwType = RIM_TYPEHID;
+            Check(!keys.FilterRaw(packet, true), "preserve raw HID", __FILE__, __LINE__);
+            bool shortcut{};
+            keys.Filter(WM_KEYDOWN, VK_F12, 0, true, &shortcut);
+            Check(shortcut, "panel recovery shortcut", __FILE__, __LINE__);
+            keys.Filter(WM_KEYDOWN, VK_F12, 1L << 30, true, &shortcut);
+            Check(!shortcut, "ignore shortcut repeats", __FILE__, __LINE__);
+            Check(IsOverlayInput(WM_KEYDOWN, 0) && IsOverlayInput(WM_KEYUP, 0) &&
+                  IsOverlayInput(WM_SYSKEYDOWN, 0) && IsOverlayInput(WM_CHAR, 0) &&
+                  IsOverlayInput(WM_LBUTTONUP, 0) && IsOverlayInput(WM_MOUSEMOVE, 0) &&
+                  IsOverlayInput(WM_MOUSEWHEEL, 0) && !IsOverlayInput(WM_CAPTURECHANGED, 0) &&
+                  !IsOverlayInput(WM_KILLFOCUS, 0) && !IsOverlayInput(WM_CLOSE, 0),
+                  "exclusive input covers keyboard and mouse only", __FILE__, __LINE__);
+            g_origMessages = 0;
+            SendMessageW(w2, WM_KEYDOWN, VK_RETURN, 0);
+            SendMessageW(w2, WM_KEYUP, VK_RETURN, 0);
+            SendMessageW(w2, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+            SendMessageW(w2, WM_LBUTTONUP, 0, 0);
+            Check(g_origMessages.load() == 0, "consumed zero-result input never reaches game", __FILE__, __LINE__);
+            Check(SendMessageW(w2, WM_APP + 1, 0, 0) == 0x1234, "normal forwarding still works", __FILE__, __LINE__);
             g_handlerCalls = 0;
             Check(SendMessageW(w2, WM_APP + 20, 0, 0) == 0x55, "user-data handler result", __FILE__, __LINE__);
             Check(seenUserData.load() == &marker, "user-data handler gets its pointer", __FILE__, __LINE__);

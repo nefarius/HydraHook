@@ -42,6 +42,7 @@ struct OverlayFrameState
 {
 	bool render;      // Call RenderScene() this frame.
 	bool acceptInput; // Forward mouse and keyboard messages to ImGui.
+	bool exclusiveInput = false; // Keep keyboard and mouse input out of the game while interactive.
 };
 
 // Per-engine state of a scene. Each scene file defines this type. The host places it in the
@@ -63,10 +64,12 @@ void OverlaySceneConstruct(OverlaySceneContext* scene);
 void OverlaySceneDestroy(OverlaySceneContext* scene);
 
 // Called once per Present, before ImGui::NewFrame(). Not under the ImGui lock; may run on any render thread.
-OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene);
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool closeRequested);
 // Called right after ImGui::CreateContext() and the default style are set up.
 void OnOverlayContextCreated(OverlaySceneContext* scene, ImGuiIO& io);
-// Called after the backends are shut down and just before the host forgets the renderer (unhook).
+// Runs even if a callback outlives the drain timeout. Synchronize outstanding readers.
+void OnOverlayStopRequested(OverlaySceneContext* scene);
+// After engine callbacks drain, before backend teardown. Must tolerate retained renderer resources.
 void OnOverlayShutdown(OverlaySceneContext* scene);
 void RenderScene(OverlaySceneContext* scene);
 

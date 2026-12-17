@@ -380,6 +380,7 @@
     <ClCompile Include="CrashHandler.cpp" />
     <ClCompile Include="Engine.cpp" />
     <ClCompile Include="EngineIpc.cpp" />
+    <ClCompile Include="ProcessAudio.cpp" />
     <ClCompile Include="Game\Hook\AudioRenderClientHook.cpp" />
     <ClCompile Include="Game\Hook\Direct3D11.cpp" />
     <ClCompile Include="Game\Hook\Direct3D12.cpp" />

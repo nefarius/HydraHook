@@ -145,7 +145,7 @@ void OverlaySceneDestroy(OverlaySceneContext* scene)
 	scene->~OverlaySceneContext();
 }
 
-OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool)
 {
 	FpsHotkey counterKey;
 	FpsHotkey menuKey;
@@ -211,6 +211,8 @@ void OnOverlayContextCreated(OverlaySceneContext* scene, ImGuiIO& io)
 	scene->counterToggle.Reset();
 	scene->menuToggle.Reset();
 }
+
+void OnOverlayStopRequested(OverlaySceneContext*) {}
 
 void OnOverlayShutdown(OverlaySceneContext* scene)
 {

@@ -134,6 +134,10 @@ The optional [D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12R
 - **DXGI**: [DXGI.h](Game/Hook/DXGI.h) defines vtable indices (e.g. `Present = 8`, `ResizeBuffers = 13`, `ResizeTarget = 14`, `IDXGISwapChain1::Present1 = 22`, `IDXGISwapChain3::ResizeBuffers1 = 37`).
 - **AudioRenderClient**: Uses MMDevice API (`IMMDeviceEnumerator` -> `IMMDevice` -> `IAudioClient` -> `IAudioRenderClient`) to obtain the vtable. Swap-chain probers fall back from `IDXGISwapChain3` to `IDXGISwapChain1` to `IDXGISwapChain` so `Present1` is still captured when `IDXGISwapChain3` is absent.
 
+### Process audio capture
+
+Call `HydraHookProcessAudioStart` outside DllMain to capture the current process and its descendants on Windows build 20348 or later. This standalone API needs no engine instance. A worker activates WASAPI process loopback asynchronously and queues up to 16,384 stereo PCM16 frames at 48 kHz. One consumer polls `HydraHookProcessAudioRead` with a frame array. S_FALSE means empty or pending, S_OK supplies frames, and a failure HRESULT reports a terminal error. A full queue discards new frames and increments the drop counter. To signal cancellation during a read, call `HydraHookProcessAudioRequestStop`. This leaves the handle valid. After the last read and cancellation request return, call `HydraHookProcessAudioStop` once. It signals cancellation immediately. The worker releases the activation operation and waits for Windows to release the completion handler before dropping its module reference, including during early stop. A non-worker thread releasing the handler holds a separate module reference until thread exit. Sessions on the same thread share this reference. A threadpool wait releases it after the wait callback returns. If the wait cannot be armed, the module stays loaded for safety. Capture is read-only and independent of render-client format tracking.
+
 ### Core Audio stream lifetime
 
 Render buffer hooks install before optional format tracking. If tracking fails, existing callbacks remain available without exact formats. `GetService` installs last so partial tracking cannot publish exact formats.
@@ -216,7 +220,7 @@ The status block (`HydraHookIpcStatus` in [EngineIpc.h](EngineIpc.h)) is version
 
 ## Testing
 
-`HydraHookTests.exe` covers format parsing, stream generation and fallback, scoped HRESULT access, buffer pairing, ring overflow, PCM conversion, DSP and FFT behavior. The additional WASAPI smoke test opens an unstarted stream, checks a failed and successful buffer request and releases a silent frame. Only the live test skips when the endpoint or service is unavailable. The Windows samples job builds and stages `HydraHook-Audio.dll` for x86 and x64.
+`HydraHookTests.exe` covers format parsing, stream generation and fallback, scoped HRESULT access, buffer pairing, ring overflow, PCM conversion, DSP and FFT behavior. The additional WASAPI smoke test opens an unstarted stream, checks a failed and successful buffer request and releases a silent frame. CI checks all four process audio exports. The live test also requests cancellation twice from a second thread while the consumer polls. The process-loopback test checks activation and initialization on Windows build 20348 or later, starts playback before capture and exercises stop at several points during startup. Live checks skip without an endpoint or audio service. The Windows samples job builds and stages `HydraHook-Audio.dll` for x86 and x64.
 
 The tagged release workflow checks the staged and extracted archives against architecture-specific manifests. The x64 manifest requires the signed Locksmith DLL.
 

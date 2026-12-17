@@ -79,6 +79,45 @@ VOID FORCEINLINE HYDRAHOOK_ARC_FORMAT_INIT(_Out_ PHYDRAHOOK_ARC_FORMAT Format)
 extern "C" {
 #endif
 #ifndef HYDRAHOOK_NO_COREAUDIO
+/** Independent, read-only capture of this process and its descendants. */
+typedef struct _HYDRAHOOK_PROCESS_AUDIO* HYDRAHOOK_PROCESS_AUDIO;
+
+/** One signed 16-bit stereo frame at 48000 Hz. */
+typedef struct _HYDRAHOOK_AUDIO_FRAME
+{
+    INT16 Left;
+    INT16 Right;
+} HYDRAHOOK_AUDIO_FRAME;
+
+/** Start asynchronous process loopback on Windows build 20348 or later.
+ * No engine or default endpoint change is required. Call outside DllMain.
+ * S_OK means the worker started. Poll Read for activation errors.
+ */
+HYDRAHOOK_API HRESULT HydraHookProcessAudioStart(_Out_ HYDRAHOOK_PROCESS_AUDIO* Capture);
+
+/** Nonblocking single-consumer read. Returns S_FALSE with zero frames while
+ * starting or empty, S_OK with data, or the worker failure HRESULT. Dropped
+ * counts frames discarded since startup (modulo 2^32). Never use this
+ * format to interpret an application's original render buffers.
+ */
+HYDRAHOOK_API HRESULT HydraHookProcessAudioRead(
+    _In_ HYDRAHOOK_PROCESS_AUDIO Capture,
+    _Out_writes_to_(Capacity, *Count) HYDRAHOOK_AUDIO_FRAME* Frames,
+    _In_ UINT32 Capacity, _Out_ UINT32* Count, _Out_opt_ UINT32* Dropped);
+
+/** Signal cancellation without releasing the handle. May overlap a read.
+ * The caller must keep the handle alive until this call and all reads return,
+ * then call HydraHookProcessAudioStop once. NULL is accepted.
+ */
+HYDRAHOOK_API VOID HydraHookProcessAudioRequestStop(_In_opt_ HYDRAHOOK_PROCESS_AUDIO Capture);
+
+/** Release the handle once, after reads end. NULL is accepted. Signals
+ * asynchronous stop without waiting for COM or calling back into the owner.
+ * The worker retains its module while Windows holds the activation handler.
+ * Foreign release threads can delay physical DLL unload until thread exit.
+ */
+HYDRAHOOK_API VOID HydraHookProcessAudioStop(_In_opt_ HYDRAHOOK_PROCESS_AUDIO Capture);
+
 /** Return TRUE and the original HRESULT only inside the corresponding ARC post callback.
  * Check the result before reading GetBuffer output; failure leaves no usable data.
  */
