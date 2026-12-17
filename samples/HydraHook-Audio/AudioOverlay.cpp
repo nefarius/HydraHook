@@ -1,0 +1,318 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../HydraHook-ImGui/dllmain.h"
+#include "../HydraHook-ImGui/KeyToggle.h"
+#include <HydraHook/Engine/HydraHookCoreAudio.h>
+#include "AudioBufferTracker.h"
+#include "SpectrumAnalyzer.h"
+#include <mutex>
+#include <new>
+
+using namespace audio;
+
+struct StreamBadge
+{
+	uint32_t rate{};
+	uint16_t channels{};
+	uint8_t encoding{};
+	bool exact{};
+};
+static_assert(std::atomic<StreamBadge>::is_always_lock_free);
+
+struct OverlaySceneContext
+{
+	AudioBufferTracker tracker;
+	Parameters params;
+	AudioRingBuffer<16384> ring;
+	std::atomic<StreamBadge> badge{};
+	std::atomic<StreamBadge> fallback{};
+	std::atomic<uint32_t> packets{};
+
+	// Only the selected producer touches these fields.
+	std::atomic_flag producing{};
+	uint64_t selected{}, lastPacket{};
+	AudioDsp dsp;
+
+	// Render threads only.
+	std::mutex ui;
+	KeyToggle toggle;
+	bool visible{true}, interactive{}, cursorDirty{}, curve{}, waveform{};
+	int resolution{1};
+	float gainDb{};
+	uint64_t lastDrain{};
+	std::array<Stereo, 2048> history{};
+	std::array<float, 2048> trace{};
+	SpectrumAnalyzer spectrum;
+};
+
+namespace
+{
+	Encoding Identify(HYDRAHOOK_ARC_SAMPLE_FORMAT type) noexcept
+	{
+		switch (type)
+		{
+		case HydraHookArcFloat32: return Encoding::Float32;
+		case HydraHookArcPcm8: return Encoding::Pcm8;
+		case HydraHookArcPcm16: return Encoding::Pcm16;
+		case HydraHookArcPcm24: return Encoding::Pcm24;
+		case HydraHookArcPcm32: return Encoding::Pcm32;
+		default: return Encoding::Unknown;
+		}
+	}
+
+	StreamBadge Badge(const HYDRAHOOK_ARC_FORMAT& f) noexcept
+	{
+		return { f.SampleRate, static_cast<uint16_t>(f.Channels),
+			static_cast<uint8_t>(Identify(f.SampleFormat)), f.IsExact != FALSE };
+	}
+
+	void PostGet(IAudioRenderClient* client, UINT32 frames, BYTE** out,
+		PHYDRAHOOK_EVT_POST_EXTENSION extension) noexcept
+	{
+		HRESULT result{};
+		if (!extension || !extension->Context || !HydraHookEngineGetARCCallResult(extension, &result)
+			|| result != S_OK || !frames)
+			return;
+		auto* scene = OverlaySceneFromContext(extension->Context);
+		if (!scene)
+			return;
+		HYDRAHOOK_ARC_FORMAT f;
+		HYDRAHOOK_ARC_FORMAT_INIT(&f);
+		const bool known = HydraHookEngineGetARCFormat(client, &f) != FALSE;
+		if (known && !f.IsExact)
+			scene->fallback.store(Badge(f));
+		const bool exact = known && f.IsExact && f.StreamId && f.PacketId;
+		scene->tracker.Begin(client, exact ? f.StreamId : 0, f.PacketId, exact && out ? *out : nullptr, frames);
+	}
+
+	void PreRelease(IAudioRenderClient* client, UINT32 frames, DWORD flags,
+		PHYDRAHOOK_EVT_PRE_EXTENSION extension) noexcept
+	{
+		if (!extension || !extension->Context)
+			return;
+		auto* scene = OverlaySceneFromContext(extension->Context);
+		if (!scene)
+			return;
+		HYDRAHOOK_ARC_FORMAT f;
+		HYDRAHOOK_ARC_FORMAT_INIT(&f);
+		const bool exact = HydraHookEngineGetARCFormat(client, &f) && f.IsExact && f.StreamId;
+		auto* data = scene->tracker.Take(client, exact ? f.StreamId : 0, f.PacketId, frames);
+		if (!exact || !data || (flags & ~static_cast<DWORD>(AUDCLNT_BUFFERFLAGS_SILENT)))
+			return;
+
+		const Format fmt{ Identify(f.SampleFormat), f.SampleRate, f.Channels, f.BitsPerSample,
+			f.ValidBitsPerSample, f.BlockAlign, true };
+		if (!fmt.Supported(frames) || scene->producing.test_and_set(std::memory_order_acquire))
+			return;
+		// Follow the first supported stream until it goes idle for one second.
+		// A competing callback never waits and cannot write to the ring or DSP.
+		const auto now = GetTickCount64();
+		if (scene->selected == f.StreamId || !scene->selected || now - scene->lastPacket >= 1000)
+		{
+			if (scene->selected != f.StreamId)
+				scene->dsp = {};
+			scene->selected = f.StreamId;
+			scene->lastPacket = now;
+			scene->badge.store(Badge(f));
+			scene->dsp.Process(scene->ring, fmt, data, frames,
+				(flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0, scene->params.Snapshot());
+			scene->packets.fetch_add(1, std::memory_order_relaxed);
+		}
+		scene->producing.clear(std::memory_order_release);
+	}
+
+	void Drain(OverlaySceneContext& scene)
+	{
+		std::array<Stereo, 2048> block;
+		const auto now = GetTickCount64();
+		for (int pass = 0; pass < 8; ++pass)
+		{
+			const auto count = scene.ring.Drain(block);
+			if (!count)
+				break;
+			scene.lastDrain = now;
+			auto& history = scene.history;
+			std::move(history.begin() + count, history.end(), history.begin());
+			std::copy_n(block.begin(), count, history.end() - count);
+		}
+		if (now - scene.lastDrain > 100)
+			scene.history.fill({});
+	}
+
+	float Height(float amplitude)
+	{
+		return std::clamp((Db(amplitude) + 80.f) / 80.f, 0.f, 1.f);
+	}
+
+	void Spectrum(OverlaySceneContext& scene, uint32_t rate)
+	{
+		auto& fft = scene.spectrum;
+		const auto samples = std::span(scene.history).last(512u << scene.resolution);
+		fft.Analyze(samples, rate, ImGui::GetIO().DeltaTime);
+		const auto pos = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x;
+		const float step = width / SpectrumAnalyzer::Bands;
+		const float bottom = pos.y + 120;
+		auto* draw = ImGui::GetWindowDrawList();
+		draw->AddRectFilled(pos, {pos.x + width, bottom}, IM_COL32(9, 15, 24, 215));
+		ImVec2 previous{};
+		for (size_t i = 0; i < SpectrumAnalyzer::Bands; ++i)
+		{
+			const float x = pos.x + static_cast<float>(i) * step;
+			const float y = bottom - Height(fft.level[i]) * 120;
+			const float peak = bottom - Height(fft.hold[i]) * 120;
+			const ImVec2 point{x + step * .5f, y};
+			constexpr auto color = IM_COL32(48, 216, 185, 255);
+			if (!scene.curve)
+				draw->AddRectFilled({x + 1, y}, {x + step - 1, bottom}, color);
+			else if (i)
+				draw->AddLine(previous, point, color, 2.f);
+			previous = point;
+			draw->AddLine({x + 1, peak}, {x + step - 1, peak}, IM_COL32(255, 194, 86, 255));
+		}
+		ImGui::Dummy({width, 120});
+		ImGui::TextDisabled("20 Hz");
+		ImGui::SameLine(width / 3);
+		ImGui::TextDisabled("200");
+		ImGui::SameLine(2 * width / 3);
+		ImGui::TextDisabled("2k");
+		ImGui::SameLine(width - 30);
+		ImGui::TextDisabled("20k");
+		if (scene.waveform)
+		{
+			for (size_t i = 0; i < samples.size(); ++i)
+				scene.trace[i] = samples[i].left;
+			ImGui::PlotLines("##scope", scene.trace.data(), static_cast<int>(samples.size()),
+				0, "L", -1, 1, {width, 64});
+		}
+	}
+
+	void MeterRow(const char* channel, Meter meter)
+	{
+		ImGui::Text("%s   RMS %6.1f   Peak %6.1f dBFS", channel, Db(meter.rms), Db(meter.peak));
+		if (meter.peak >= 1.f)
+		{
+			ImGui::SameLine();
+			ImGui::TextColored({1, .32f, .23f, 1}, "CLIP");
+		}
+		ImGui::ProgressBar(Height(meter.rms), {-1, 5}, "");
+	}
+
+	void Check(const char* label, std::atomic<bool>& flag)
+	{
+		bool value = flag.load();
+		if (ImGui::Checkbox(label, &value))
+			flag.store(value);
+	}
+
+	void Controls(OverlaySceneContext& scene)
+	{
+		ImGui::SetNextItemWidth(100);
+		ImGui::Combo("FFT", &scene.resolution, "512\0" "1024\0" "2048\0");
+		ImGui::SameLine();
+		ImGui::Checkbox("Curve", &scene.curve);
+		ImGui::SameLine();
+		ImGui::Checkbox("Waveform", &scene.waveform);
+		if (ImGui::CollapsingHeader("In-place DSP"))
+		{
+			Check("Enable", scene.params.enabled);
+			ImGui::SameLine();
+			Check("Mute", scene.params.mute);
+			if (ImGui::SliderFloat("Gain", &scene.gainDb, -36, 12, "%.1f dB", ImGuiSliderFlags_AlwaysClamp))
+				scene.params.gain.store(std::pow(10.f, scene.gainDb / 20));
+			Check("Limiter", scene.params.limiter);
+			ImGui::SameLine();
+			Check("Night Mode", scene.params.night);
+		}
+		ImGui::TextDisabled("%u packets   %u visualization frames dropped", scene.packets.load(), scene.ring.Dropped());
+	}
+}
+
+size_t OverlaySceneContextSize() { return sizeof(OverlaySceneContext); }
+void OverlaySceneConstruct(OverlaySceneContext* scene) { new (scene) OverlaySceneContext(); }
+void OverlaySceneDestroy(OverlaySceneContext* scene) { scene->~OverlaySceneContext(); }
+
+void OnOverlayConfigureEngine(HYDRAHOOK_ENGINE_CONFIG& cfg)
+{
+	cfg.CoreAudio.HookCoreAudio = TRUE;
+}
+
+void OnOverlayEngineHooked(OverlaySceneContext*, PHYDRAHOOK_ENGINE engine)
+{
+	HYDRAHOOK_ARC_EVENT_CALLBACKS callbacks;
+	HYDRAHOOK_ARC_EVENT_CALLBACKS_INIT(&callbacks);
+	callbacks.EvtHydraHookARCPostGetBuffer = PostGet;
+	callbacks.EvtHydraHookARCPreReleaseBuffer = PreRelease;
+	HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
+}
+
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
+{
+	std::lock_guard lock(scene->ui);
+	if (scene->toggle.Poll(VK_F12))
+	{
+		const auto modifiers = KeyToggle::CurrentModifiers();
+		if (modifiers == kKeyModShift)
+		{
+			scene->interactive = !scene->interactive;
+			scene->visible = true;
+		}
+		else if (!modifiers)
+		{
+			scene->visible = !scene->visible;
+			scene->interactive = false;
+		}
+		scene->cursorDirty = true;
+	}
+	if (!scene->visible)
+		Drain(*scene);
+	return {scene->visible || scene->cursorDirty, scene->interactive};
+}
+
+void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO& io)
+{
+	io.IniFilename = nullptr;
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+}
+
+void OnOverlayShutdown(OverlaySceneContext*) {}
+
+void RenderScene(OverlaySceneContext* scene)
+{
+	std::lock_guard lock(scene->ui);
+	ImGui::GetIO().MouseDrawCursor = scene->interactive;
+	scene->cursorDirty = false;
+	if (!scene->visible)
+	{
+		ImGui::Render();
+		return;
+	}
+	Drain(*scene);
+	ImGui::SetNextWindowPos({16, 16}, ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize({400, 0});
+	ImGui::SetNextWindowBgAlpha(.9f);
+	const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+		ImGuiWindowFlags_NoSavedSettings | (scene->interactive ? 0 : ImGuiWindowFlags_NoInputs);
+	if (ImGui::Begin("HydraHook Audio", nullptr, flags))
+	{
+		auto badge = scene->badge.load();
+		if (!badge.rate || GetTickCount64() - scene->lastDrain >= 1000)
+			badge = scene->fallback.load();
+		constexpr const char* names[]{"Unknown", "Float32", "PCM8", "PCM16", "PCM24", "PCM32"};
+		if (badge.rate)
+			ImGui::Text("%u Hz  %u ch  %s  |  %s", badge.rate, static_cast<unsigned>(badge.channels),
+				names[badge.encoding], badge.exact ? "Exact" : "Mix fallback (no PCM)");
+		else
+			ImGui::TextDisabled("Waiting for a supported WASAPI stream");
+		Spectrum(*scene, badge.rate ? badge.rate : 48000);
+		MeterRow("L", Meter::Measure(scene->history, &Stereo::left));
+		MeterRow("R", Meter::Measure(scene->history, &Stereo::right));
+		ImGui::TextDisabled("F12 HUD  |  Shift+F12 controls  |  DSP %s",
+			scene->params.enabled.load() ? "ON" : "bypassed");
+		if (scene->interactive)
+			Controls(*scene);
+	}
+	ImGui::End();
+	ImGui::Render();
+}

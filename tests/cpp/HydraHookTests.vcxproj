@@ -62,7 +62,7 @@
       <ExceptionHandling>Async</ExceptionHandling>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <AdditionalIncludeDirectories>$(SolutionDir)include;$(SolutionDir)src\HydraHook;$(SolutionDir)samples\common;$(SolutionDir)samples\HydraHook-FPS;$(SolutionDir)samples\HydraHook-ImGui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)include;$(SolutionDir)src\HydraHook;$(SolutionDir)samples\common;$(SolutionDir)samples\HydraHook-FPS;$(SolutionDir)samples\HydraHook-ImGui;$(SolutionDir)samples\HydraHook-Audio;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -102,6 +102,8 @@
   <ItemGroup>
     <ClCompile Include="HydraHookTests.cpp" />
     <ClCompile Include="DXGIFactoryVtableTests.cpp" />
+    <ClCompile Include="CoreAudioTests.cpp" />
+    <ClCompile Include="AudioDspTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\HydraHook\HydraHook.vcxproj">

@@ -254,6 +254,8 @@ jobs:
             'HydraHookD3D12ReadbackReleaseFrame',
             'HydraHookD3D12ReadbackDestroy',
             'HydraHookEngineSetARCEventCallbacks',
+            'HydraHookEngineGetARCFormat',
+            'HydraHookEngineGetARCCallResult',
             'HydraHookEngineLogDebug',
             'HydraHookEngineLogInfo',
             'HydraHookEngineLogWarning',
@@ -286,7 +288,7 @@ jobs:
           if-no-files-found: error
 
   samples:
-    name: "Samples: ImGui, FPS, DirectXTK (${{ matrix.artifact }})"
+    name: "Samples: ImGui, FPS, Audio, DirectXTK (${{ matrix.artifact }})"
     runs-on: windows-2025-vs2026
     permissions:
       contents: read
@@ -324,17 +326,18 @@ jobs:
             src\HydraHook\HydraHook.rc
             samples\HydraHook-ImGui\HydraHook-ImGui.rc
             samples\HydraHook-FPS\HydraHook-FPS.rc
+            samples\HydraHook-Audio\HydraHook-Audio.rc
             samples\HydraHook-DirectXTK\HydraHook-DirectXTK.rc
             samples\HydraHook-Locksmith\HydraHook-Locksmith.rc
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
 
-      - name: Build ImGui, FPS, and DirectXTK samples
+      - name: Build ImGui, FPS, Audio, and DirectXTK samples
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:samples\HydraHook-ImGui;samples\HydraHook-FPS;samples\HydraHook-DirectXTK"
+          msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:samples\HydraHook-ImGui;samples\HydraHook-FPS;samples\HydraHook-Audio;samples\HydraHook-DirectXTK"
           if ($LASTEXITCODE -ne 0) { throw "Samples build failed ($LASTEXITCODE)" }
 
       - name: Build Locksmith overlay
@@ -367,6 +370,7 @@ jobs:
           $names = @(
             'HydraHook-ImGui.dll',
             'HydraHook-FPS.dll',
+            'HydraHook-Audio.dll',
             'HydraHook-DirectXTK.dll',
             'Arial.spritefont'
           )

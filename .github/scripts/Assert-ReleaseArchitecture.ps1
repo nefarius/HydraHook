@@ -21,6 +21,7 @@ $script:CommonReleaseFiles = @(
     'HydraHook.dll',
     'HydraHook-ImGui.dll',
     'HydraHook-FPS.dll',
+    'HydraHook-Audio.dll',
     'HydraHook-DirectXTK.dll',
     'Arial.spritefont',
     'HydraHook-OpenCV.dll'

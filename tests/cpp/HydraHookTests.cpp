@@ -2185,6 +2185,9 @@ static void TestD3D12ResizeQueues(const hydrahook::dxgi::CatalogEntry* candidate
         checkRgb(DXGI_FORMAT_R16G16B16A16_FLOAT, 8, halfBytes, 1, 1, halfExpected);
     }
 
+int RunCoreAudioTests(bool (*waitForRunning)(HMODULE));
+void RunAudioDspTests();
+
 int main(int argc, char** argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--d3d12-resize-queues") == 0)
@@ -2253,6 +2256,12 @@ int main(int argc, char** argv)
     TestUnhookRehookHandles();
     TestThreadQuitOptOut();
     TestEngineIpcLifecycle();
+    RunAudioDspTests();
+    g_failures += RunCoreAudioTests([](HMODULE host)
+    {
+        HydraHookIpcStatus status{};
+        return WaitForEngineIpc(host, HydraHookIpcStateRunning, &status, 10000);
+    });
 
     if (g_failures != 0)
     {

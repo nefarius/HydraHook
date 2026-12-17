@@ -96,7 +96,10 @@ typedef struct _HYDRAHOOK_ENGINE
     HYDRAHOOK_D3D10_EVENT_CALLBACKS EventsD3D10{}; /**< D3D10 callbacks. */
     HYDRAHOOK_D3D11_EVENT_CALLBACKS EventsD3D11{}; /**< D3D11 callbacks. */
     HYDRAHOOK_D3D12_EVENT_CALLBACKS EventsD3D12{}; /**< D3D12 callbacks. */
-    HYDRAHOOK_ARC_EVENT_CALLBACKS EventsARC{};    /**< Core Audio callbacks. */
+    SRWLOCK ArcCallbackLock = SRWLOCK_INIT;
+    HYDRAHOOK_ARC_EVENT_CALLBACKS EventsARC{};
+    PVOID ArcContext = nullptr; /**< Published with the table, after scene construction. */
+    std::atomic<unsigned> ArcContextUsers{0};
     HYDRAHOOK_D3D9_EVENT_CALLBACKS SavedEventsD3D9{};   /**< Registered tables restored by rehook. */
     HYDRAHOOK_D3D10_EVENT_CALLBACKS SavedEventsD3D10{};
     HYDRAHOOK_D3D11_EVENT_CALLBACKS SavedEventsD3D11{};
@@ -127,11 +130,6 @@ typedef struct _HYDRAHOOK_ENGINE
         std::atomic<LPDIRECT3DDEVICE9> pD3D9Device{nullptr};   /**< D3D9 device. */
         std::atomic<LPDIRECT3DDEVICE9EX> pD3D9ExDevice{nullptr}; /**< D3D9Ex device. */
     } RenderPipeline{};
-
-    struct
-    {
-        IAudioRenderClient *pARC = nullptr; /**< Core Audio render client. */
-    } CoreAudio{};
 
 } HYDRAHOOK_ENGINE;
 
@@ -288,12 +286,5 @@ HYDRAHOOK_ERROR HydraHookEngineDestroyBeforeUnload(HMODULE host, bool (*detachFr
 #define INVOKE_D3D12_CALLBACK(_engine_, _callback_, ...)             \
     do {                                                             \
         const auto _pfn_ = (_engine_)->EventsD3D12._callback_;      \
-        if (_pfn_) _pfn_(##__VA_ARGS__);                             \
-    } while(0)
-
-/** @brief Invokes Core Audio callback if registered. */
-#define INVOKE_ARC_CALLBACK(_engine_, _callback_, ...)               \
-    do {                                                             \
-        const auto _pfn_ = (_engine_)->EventsARC._callback_;        \
         if (_pfn_) _pfn_(##__VA_ARGS__);                             \
     } while(0)

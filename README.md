@@ -29,7 +29,7 @@ API-Hooking and rendering framework for DirectX-based games.
 - **Performance-focused** — Lock-free hot path for hook callbacks (atomic counters only; no mutex, no kernel transition). Shutdown uses loader-lock-safe `remove_nothrow` to avoid deadlocks during process exit. See [Present-path performance](docs/performance.md) for benchmark results and guidance on reducing work in render callbacks.
 
 - **No external dependencies at runtime** — Everything needed is statically linked in. Just drop the DLL into the target process; no redistributables or runtime packages required.
-- **Core Audio** — Optional `IAudioRenderClient` buffer hooks alongside the Direct3D pipeline.
+- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
 
 ## Supported platforms
 
@@ -67,6 +67,8 @@ API-Hooking and rendering framework for DirectX-based games.
 Dependencies (`spdlog`, `detours`, `imgui`, `directxtk`, `opencv4`) are declared in `vcpkg.json` and installed via [vcpkg](https://github.com/microsoft/vcpkg) (included as a submodule). The manifest baseline is pinned in `vcpkg-configuration.json`. Overlay triplets in `triplets/` keep the `x86-windows-static` and `x64-windows-static` names and trim OpenCV to the modules the OpenCV sample links (`core`, `imgproc`, `flann`, `features2d`, `calib3d`, `video`) with baseline SIMD only. GitHub Actions uses `.github/vcpkg-triplets/`, the same trim with Release packages only. Actions builds core/tests, the ImGui/FPS/DirectXTK samples, and the OpenCV sample in separate jobs. The OpenCV job installs and caches its own vcpkg archives per architecture. Publishing those packages to GitHub Packages requires the `VCPKG_NUGET_TOKEN` secret, a PAT with `read:packages` and `write:packages`. The workflow token cannot create packages under a personal account.
 
 ### Tests
+
+`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. A silent WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
 
 `Release_LIB` builds the C++ tests for the selected platform. Executables are written to `bin\x64` or `bin\x86`:
 
@@ -106,6 +108,10 @@ Signed x86 and x64 archives are published on [GitHub Releases](https://github.co
 ## How to use
 
 For a ready-to-use FPS counter, build the [HydraHook-FPS sample](samples/HydraHook-FPS/).
+
+For an FFT spectrum, stereo meters and optional in-place DSP, see [HydraHook-Audio](samples/HydraHook-Audio/). The ImGui samples job builds and stages `HydraHook-Audio.dll` for both release archives. Open the WASAPI stream after hooking so its format can be verified.
+
+Buffer callbacks remain available if optional format tracking fails. Before using a borrowed pointer, require an exact format and matching nonzero `StreamId` and `PacketId` across post-`GetBuffer` and pre-`ReleaseBuffer`.
 
 The public [D3D12 readback API](include/HydraHook/Engine/HydraHookD3D12Readback.h) provides nonblocking submission, CPU-owned native frames, and bounded teardown. Locksmith, the diagnostic probe, and OpenCV use it.
 

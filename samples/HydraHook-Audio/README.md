@@ -1,0 +1,38 @@
+# HydraHook-Audio
+
+Visualize one WASAPI output stream in a Direct3D application and optionally process its samples before playback.
+
+## Quick start
+
+1. On Windows 10 or 11, extract `HydraHook-Audio.dll` from the [release archive](https://github.com/nefarius/HydraHook/releases) matching your application's architecture. D3D9/9Ex, 10 and 11 support x86 and x64; D3D12 requires x64.
+2. In your own test application, load the DLL with `LoadLibraryW` before opening the audio stream. Allow the hook worker to finish initialization. If audio is already running, reopen the stream after the overlay appears.
+3. Play audio. **Exact** identifies a verified stream. **Mix fallback (no PCM)** shows the default endpoint format for reference only. No buffer is read or modified in that state.
+
+F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. The passive HUD does not take input.
+
+- Choose a 512, 1024 or 2048 frame Hann window, bars or curve, and an optional left-channel waveform. The 48 bands span 20 Hz–20 kHz; only frequencies resolved by the FFT below Nyquist contribute.
+- The meters show post-processing stereo RMS and peak in dBFS. Mono feeds both sides; multichannel visualization averages alternating channels, sharing an odd last channel. This is not a speaker-aware surround mix.
+- **In-place DSP** starts bypassed. Reduce playback volume before enabling gain (−36 to +12 dB), mute, soft limiting or Night Mode compression with makeup gain. These settings affect all channels of the selected stream. Hiding the HUD does not disable processing. Clear **Enable** to bypass.
+
+## Limits
+
+The first supported stream remains selected until idle for one second. This is not system loopback or a mix of every stream in the process. Supported formats are interleaved float32 and PCM8/16/24/32, up to 32 channels. Unsupported or unverified streams pass through unchanged. Silent packets contribute zeros without reading the buffer.
+
+The sample skips packets without matching stream and packet IDs, including when callback registration interrupts delivery. The audio callback sends stereo frames through a bounded queue. A slow renderer drops visualization frames without delaying playback. The render thread computes the FFT. No samples are recorded to disk.
+
+## Build and test
+
+Use Visual Studio 2026 18.12 or newer, MSVC v145 14.52 or newer, C++23 and Windows SDK 10.0.26100.0. From a Developer Command Prompt at the repository root:
+
+```bat
+git submodule update --init --recursive
+prepare-deps.bat x64
+msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 "/t:samples\HydraHook-Audio;tests\HydraHookTests"
+bin\x64\HydraHookTests.exe
+```
+
+The sample is `bin\x64\HydraHook-Audio.dll`. For x86 use `Win32` in both build commands and `bin\x86` for outputs. The live smoke test needs a default render endpoint; DSP tests do not.
+
+## Support and license
+
+Use only in applications you own. No support for protected processes, ARM or UWP. See [support policy](../../README.md#support) and [MIT license](../../LICENSE). Uses [Dear ImGui](https://github.com/ocornut/imgui), the [shared overlay host](../HydraHook-ImGui/) and [Microsoft WASAPI](https://learn.microsoft.com/windows/win32/coreaudio/wasapi). Windows and DirectX are Microsoft trademarks.

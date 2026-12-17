@@ -11,6 +11,10 @@
     <Project Path="src/HydraHook/HydraHook.vcxproj" Id="db383579-da7f-48c0-ab1f-7c4c93544e2c" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/HydraHook-Audio/HydraHook-Audio.vcxproj" Id="313df245-22ad-4cb3-a047-5ae6bfbf7fac">
+      <BuildType Solution="Debug_LIB|*" Project="Debug" />
+      <BuildType Solution="Release_LIB|*" Project="Release" />
+    </Project>
     <Project Path="samples/HydraHook-DirectXTK/HydraHook-DirectXTK.vcxproj" Id="32e54e8e-9bd1-4e71-aef6-b1e3090711aa">
       <BuildType Solution="Debug_LIB|*" Project="Debug" />
       <BuildType Solution="Release_LIB|*" Project="Release" />
