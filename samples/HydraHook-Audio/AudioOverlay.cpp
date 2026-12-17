@@ -260,7 +260,14 @@ namespace
 		};
 		char label[96];
 		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);
-		if (ImGui::BeginCombo("Stream", scene.forceMix ? "Game mix" : label))
+		const char* source = label;
+		if (scene.forceMix)
+			source = "Game mix";
+		else if (!manual && scene.usingMix)
+			source = "Auto (game mix)";
+		else if (!manual && !scene.display.selected)
+			source = "Auto (waiting)";
+		if (ImGui::BeginCombo("Stream", source))
 		{
 			if (ImGui::Selectable("Auto (follow signal)", !manual && !scene.forceMix))
 				select(0);
@@ -304,7 +311,7 @@ namespace
 			Check("Night Mode", scene.params.night);
 			ImGui::EndDisabled();
 		}
-		ImGui::TextDisabled("%u packets   %u visualization frames dropped", scene.packets.load(), scene.ring.Dropped());
+		ImGui::TextDisabled("Direct: %u packets, %u frames dropped", scene.packets.load(), scene.ring.Dropped());
 	}
 }
 
@@ -385,7 +392,14 @@ void RenderScene(OverlaySceneContext* scene)
 			badge = scene->fallback.load();
 		constexpr const char* names[]{"Unknown", "Float32", "PCM8", "PCM16", "PCM24", "PCM32"};
 		if (scene->usingMix)
-			ImGui::TextUnformatted("48000 Hz  2 ch  PCM16  |  Game mix");
+		{
+			if (FAILED(scene->captureStatus))
+				ImGui::TextUnformatted("Game mix unavailable");
+			else if (!scene->lastMix || GetTickCount64() - scene->lastMix >= 1000)
+				ImGui::TextUnformatted("Waiting for game mix");
+			else
+				ImGui::TextUnformatted("48000 Hz  2 ch  PCM16  |  Game mix");
+		}
 		else if (badge.rate)
 			ImGui::Text("%u Hz  %u ch  %s  |  %s", badge.rate, static_cast<unsigned>(badge.channels),
 				names[badge.encoding], badge.exact ? "Exact" : "Mix fallback (no PCM)");

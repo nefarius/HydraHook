@@ -220,7 +220,7 @@ The status block (`HydraHookIpcStatus` in [EngineIpc.h](EngineIpc.h)) is version
 
 ## Testing
 
-`HydraHookTests.exe` covers format parsing, stream generation and fallback, scoped HRESULT access, buffer pairing, ring overflow, PCM conversion, DSP and FFT behavior. The additional WASAPI smoke test opens an unstarted stream, checks a failed and successful buffer request and releases a silent frame. The process-loopback test starts playback before capture and also exercises immediate stop. Live checks skip without an endpoint or audio service. The Windows samples job builds and stages `HydraHook-Audio.dll` for x86 and x64.
+`HydraHookTests.exe` covers format parsing, stream generation and fallback, scoped HRESULT access, buffer pairing, ring overflow, PCM conversion, DSP and FFT behavior. The additional WASAPI smoke test opens an unstarted stream, checks a failed and successful buffer request and releases a silent frame. CI checks all three process audio exports. The process-loopback test starts playback before capture and also exercises immediate stop. Live checks skip without an endpoint or audio service. The Windows samples job builds and stages `HydraHook-Audio.dll` for x86 and x64.
 
 The tagged release workflow checks the staged and extracted archives against architecture-specific manifests. The x64 manifest requires the signed Locksmith DLL.
 

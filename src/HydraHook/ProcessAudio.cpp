@@ -5,6 +5,7 @@
 #endif
 #include <Windows.h>
 #include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <audioclientactivationparams.h>
 #include <wrl.h>
 #include <array>
@@ -78,6 +79,8 @@ namespace
 
     HRESULT Capture(HYDRAHOOK_PROCESS_AUDIO state)
     {
+        if (WaitForSingleObject(state->stop, 0) == WAIT_OBJECT_0)
+            return S_OK;
         auto completion = Microsoft::WRL::Make<Activation>();
         if (!completion || !completion->ready)
             return E_OUTOFMEMORY;
@@ -105,6 +108,8 @@ namespace
         hr = operation->GetActivateResult(&activated, &result);
         if (FAILED(hr) || FAILED(activated))
             return FAILED(hr) ? hr : activated;
+        if (!result)
+            return E_UNEXPECTED;
         ComPtr<IAudioClient> client;
         if (FAILED(hr = result.As(&client)))
             return hr;
@@ -194,6 +199,8 @@ HRESULT HydraHookProcessAudioStart(HYDRAHOOK_PROCESS_AUDIO* capture)
 HRESULT HydraHookProcessAudioRead(HYDRAHOOK_PROCESS_AUDIO state, HYDRAHOOK_AUDIO_FRAME* frames,
     UINT32 capacity, UINT32* count, UINT32* dropped)
 {
+    if (dropped)
+        *dropped = 0;
     if (!count)
         return E_POINTER;
     *count = 0;
@@ -204,7 +211,10 @@ HRESULT HydraHookProcessAudioRead(HYDRAHOOK_PROCESS_AUDIO state, HYDRAHOOK_AUDIO
     const auto start = state->consumed.load(std::memory_order_relaxed);
     *count = std::min(capacity, state->written.load(std::memory_order_acquire) - start);
     if (!*count)
-        return state->status.load();
+    {
+        const auto hr = state->status.load();
+        return FAILED(hr) ? hr : S_FALSE;
+    }
     for (UINT32 i = 0; i < *count; ++i)
         frames[i] = state->ring[(start + i) % state->ring.size()];
     state->consumed.store(start + *count, std::memory_order_release);
