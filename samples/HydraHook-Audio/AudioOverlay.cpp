@@ -105,13 +105,16 @@ namespace
 		if (!fmt.Supported(frames))
 			return;
 		const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-		const auto generation = scene->selectionGeneration.load();
 		const auto manual = scene->manual.load();
 		const bool meter = !scene->producing.test_and_set(std::memory_order_acquire);
 		const bool selected = meter &&
 			scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent);
+		// Bracket authorization with the selection generation. A rapid
+		// A -> B -> A switch can restore both IDs while changing the pin.
+		const auto generation = scene->selectionGeneration.load();
 		auto settings = scene->params.Snapshot();
-		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId;
+		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId &&
+			generation == scene->selectionGeneration.load();
 		if (selected || settings.enabled)
 			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings, generation);
 		if (!meter)
