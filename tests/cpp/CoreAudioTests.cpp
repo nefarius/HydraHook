@@ -279,6 +279,51 @@ namespace
         return CHECK_HR(hr);
     }
 
+    void TestLateProcessAudio(IMMDevice* endpoint, WAVEFORMATEX* mix)
+    {
+        ComPtr<IAudioClient> client;
+        ComPtr<IAudioRenderClient> render;
+        if (!CHECK_HR(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                        reinterpret_cast<void**>(client.GetAddressOf()))) ||
+            !CHECK_HR(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, mix, nullptr)) ||
+            !CHECK_HR(client->GetService(IID_PPV_ARGS(&render))) || !CHECK_HR(client->Start()))
+            return;
+
+        HYDRAHOOK_PROCESS_AUDIO capture{};
+        if (!CHECK_HR(HydraHookProcessAudioStart(&capture)))
+            return;
+        HYDRAHOOK_AUDIO_FRAME frames[512]{};
+        UINT32 count{}, capacity{};
+        CHECK_HR(client->GetBufferSize(&capacity));
+        const auto deadline = GetTickCount64() + 5000;
+        HRESULT hr = S_FALSE;
+        while (GetTickCount64() < deadline)
+        {
+            UINT32 padding{};
+            BYTE* bytes{};
+            if (!CHECK_HR(client->GetCurrentPadding(&padding)))
+                break;
+            if (padding < capacity &&
+                (!CHECK_HR(render->GetBuffer(capacity - padding, &bytes)) ||
+                 !CHECK_HR(render->ReleaseBuffer(capacity - padding, AUDCLNT_BUFFERFLAGS_SILENT))))
+                break;
+            hr = HydraHookProcessAudioRead(capture, frames, 512, &count, nullptr);
+            if (hr != S_FALSE)
+                break;
+            Sleep(10);
+        }
+        client->Stop();
+        HydraHookProcessAudioStop(capture);
+        if (hr == E_NOTIMPL || hr == E_INVALIDARG || hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
+            std::printf("SKIP process audio: unsupported activation (0x%08lX)\n", static_cast<DWORD>(hr));
+        else
+            CHECK_AUDIO(hr == S_OK && count > 0 && count <= 512);
+
+        // A caller can also detach before activation completes.
+        if (CHECK_HR(HydraHookProcessAudioStart(&capture)))
+            HydraHookProcessAudioStop(capture);
+    }
+
     void TestLiveAudio(bool (*waitForRunning)(HMODULE))
     {
         ComPtr<IMMDeviceEnumerator> enumerator;
@@ -297,6 +342,7 @@ namespace
         if (!EndpointAvailable(hr) || !CHECK_AUDIO(mix != nullptr))
             return;
 
+        TestLateProcessAudio(endpoint.Get(), mix.get());
         const HMODULE host = GetModuleHandleW(nullptr);
         HYDRAHOOK_ENGINE_CONFIG config;
         HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
@@ -328,6 +374,10 @@ namespace
 
 int RunCoreAudioTests(bool (*waitForRunning)(HMODULE))
 {
+    UINT32 count = 42;
+    CHECK_AUDIO(HydraHookProcessAudioStart(nullptr) == E_POINTER);
+    CHECK_AUDIO(HydraHookProcessAudioRead(nullptr, nullptr, 0, &count, nullptr) == E_INVALIDARG && count == 0);
+    HydraHookProcessAudioStop(nullptr);
     TestFormats();
     TestFormatLookup();
     TestCallResult();

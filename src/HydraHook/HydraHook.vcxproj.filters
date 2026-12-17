@@ -26,6 +26,7 @@
       <Filter>Game\Hook\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="Engine.cpp" />
+    <ClCompile Include="ProcessAudio.cpp" />
     <ClCompile Include="Game\Hook\AudioRenderClientHook.cpp">
       <Filter>Game\Hook\CoreAudio</Filter>
     </ClCompile>

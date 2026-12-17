@@ -68,7 +68,7 @@ Dependencies (`spdlog`, `detours`, `imgui`, `directxtk`, `opencv4`) are declared
 
 ### Tests
 
-`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. A silent WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
+`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. A process-loopback smoke test starts a silent render client before capture. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
 
 `Release_LIB` builds the C++ tests for the selected platform. Executables are written to `bin\x64` or `bin\x86`:
 
@@ -109,7 +109,7 @@ Signed x86 and x64 archives are published on [GitHub Releases](https://github.co
 
 For a ready-to-use FPS counter, build the [HydraHook-FPS sample](samples/HydraHook-FPS/).
 
-For an FFT spectrum, stereo meters and optional in-place DSP, see [HydraHook-Audio](samples/HydraHook-Audio/). The ImGui samples job builds and stages `HydraHook-Audio.dll` for both release archives. Open the WASAPI stream after hooking so its format can be verified.
+For an FFT spectrum, stereo meters and optional in-place DSP, see [HydraHook-Audio](samples/HydraHook-Audio/). The ImGui samples job builds and stages `HydraHook-Audio.dll` for both release archives. On Windows build 20348 or later, the sample can visualize already-running audio using the read-only process mix. In-place DSP requires a verified individual stream. See [process audio capture](src/HydraHook/README.md#process-audio-capture).
 
 Buffer callbacks remain available if optional format tracking fails. Before using a borrowed pointer, require an exact format and matching nonzero `StreamId` and `PacketId` across post-`GetBuffer` and pre-`ReleaseBuffer`.
 

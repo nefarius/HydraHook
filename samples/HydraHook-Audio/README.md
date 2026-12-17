@@ -1,11 +1,11 @@
 # HydraHook-Audio
 
-Visualize one WASAPI output stream in a Direct3D application and optionally process its samples before playback.
+Visualize the game mix or one WASAPI output stream in a Direct3D application and optionally process its samples before playback.
 
 ## Quick start
 
 1. On Windows 10 or 11, extract `HydraHook-Audio.dll` from the [release archive](https://github.com/nefarius/HydraHook/releases) matching your application's architecture. D3D9/9Ex, 10 and 11 support x86 and x64; D3D12 requires x64.
-2. In your own test application, load the DLL with `LoadLibraryW` before opening the audio stream. Allow the hook worker to finish initialization. If audio is already running, reopen the stream after the overlay appears.
+2. In your own test application, load the DLL with `LoadLibraryW` before opening the audio stream. Allow the hook worker to finish initialization. For existing playback on Windows build 20348 or later, Auto uses process loopback when no audible verified stream is available for 500 ms. Choose **Game mix** to follow the process and its children continuously. This 48 kHz stereo PCM16 source is read-only.
 3. Play audio. **Exact** identifies a verified stream. **Mix fallback (no PCM)** shows the default endpoint format for reference only. No buffer is read or modified in that state.
 
 F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. The passive HUD does not take input.
@@ -16,7 +16,7 @@ F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. 
 
 ## Limits
 
-Auto follows audible verified streams with a 500 ms hold during quiet passages. Open the Stream list to compare pre-DSP RMS, peak and silent packet counts for up to 16 streams. Select a stream manually to enable DSP. Changing the selection disables processing. This is not system loopback or a mix of every stream in the process. Supported formats are interleaved float32 and PCM8/16/24/32, up to 32 channels. Unsupported or unverified streams pass through unchanged. Silent packets contribute zeros without reading the buffer.
+Auto follows audible verified streams with a 500 ms hold during quiet passages. Open the Stream list to compare pre-DSP RMS, peak and silent packet counts for up to 16 streams. Select a stream manually to enable DSP. Changing the selection disables processing. The individual stream list only includes formats verified through initialization and service acquisition. Game mix capture runs independently of that list. Supported formats are interleaved float32 and PCM8/16/24/32, up to 32 channels. Unsupported or unverified streams pass through unchanged. Silent packets contribute zeros without reading the buffer.
 
 The sample skips packets without matching stream and packet IDs, including when callback registration interrupts delivery. The audio callback sends stereo frames through a bounded queue. A slow renderer drops visualization frames without delaying playback. The render thread computes the FFT. No samples are recorded to disk.
 

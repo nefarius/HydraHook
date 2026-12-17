@@ -45,7 +45,12 @@ struct OverlaySceneContext
 	bool visible{true}, interactive{}, cursorDirty{}, curve{}, waveform{};
 	int resolution{1};
 	float gainDb{};
-	uint64_t lastDrain{};
+	HYDRAHOOK_PROCESS_AUDIO capture{};
+	HRESULT captureStatus = S_FALSE;
+	UINT32 mixDropped{};
+	bool forceMix{}, usingMix{};
+	uint64_t lastDrain{}, lastMix{}, lastSignal{};
+	std::array<Stereo, 2048> direct{}, mix{};
 	std::array<Stereo, 2048> history{};
 	std::array<float, 2048> trace{};
 	SpectrumAnalyzer spectrum;
@@ -141,12 +146,35 @@ namespace
 			if (!count)
 				break;
 			scene.lastDrain = now;
-			auto& history = scene.history;
+			auto& history = scene.direct;
 			std::move(history.begin() + count, history.end(), history.begin());
 			std::copy_n(block.begin(), count, history.end() - count);
 		}
 		if (now - scene.lastDrain > 100)
-			scene.history.fill({});
+			scene.direct.fill({});
+		if (std::ranges::any_of(scene.direct, [](Stereo frame) {
+			return std::abs(frame.left) > .0001f || std::abs(frame.right) > .0001f;
+		}))
+			scene.lastSignal = now;
+
+		std::array<HYDRAHOOK_AUDIO_FRAME, 2048> frames;
+		for (int pass = 0; scene.capture && pass < 8; ++pass)
+		{
+			UINT32 count{};
+			scene.captureStatus = HydraHookProcessAudioRead(scene.capture, frames.data(),
+				static_cast<UINT32>(frames.size()), &count, &scene.mixDropped);
+			if (!count)
+				break;
+			scene.lastMix = now;
+			std::move(scene.mix.begin() + count, scene.mix.end(), scene.mix.begin());
+			std::transform(frames.begin(), frames.begin() + count, scene.mix.end() - count,
+				[](HYDRAHOOK_AUDIO_FRAME frame) { return Stereo{frame.Left / 32768.f, frame.Right / 32768.f}; });
+		}
+		if (now - scene.lastMix > 100)
+			scene.mix.fill({});
+		scene.usingMix = scene.forceMix || (!scene.manual.load() && scene.lastMix &&
+			now - scene.lastMix < 1000 && (!scene.lastSignal || now - scene.lastSignal >= 500));
+		scene.history = scene.usingMix ? scene.mix : scene.direct;
 	}
 
 	float Height(float amplitude)
@@ -224,17 +252,20 @@ namespace
 		}
 		const auto now = GetTickCount64();
 		const auto manual = scene.manual.load();
-		auto select = [&](uint64_t id) {
+		auto select = [&](uint64_t id, bool mix = false) {
+			scene.forceMix = mix;
 			scene.params.enabled.store(false);
 			scene.dspTarget.store(0);
 			scene.manual.store(id);
 		};
 		char label[96];
 		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);
-		if (ImGui::BeginCombo("Stream", label))
+		if (ImGui::BeginCombo("Stream", scene.forceMix ? "Game mix" : label))
 		{
-			if (ImGui::Selectable("Auto (follow signal)", !manual))
+			if (ImGui::Selectable("Auto (follow signal)", !manual && !scene.forceMix))
 				select(0);
+			if (ImGui::Selectable("Game mix (read only)", scene.forceMix))
+				select(0, true);
 			for (const auto& stream : scene.display.streams)
 			{
 				if (!stream.id || now - stream.lastPacket >= 1000)
@@ -247,6 +278,10 @@ namespace
 			}
 			ImGui::EndCombo();
 		}
+		if (FAILED(scene.captureStatus))
+			ImGui::TextDisabled("Game mix unavailable (0x%08lX)", static_cast<unsigned long>(scene.captureStatus));
+		else
+			ImGui::TextDisabled("Game mix frames dropped: %u", scene.mixDropped);
 		ImGui::SetNextItemWidth(100);
 		ImGui::Combo("FFT", &scene.resolution, "512\0" "1024\0" "2048\0");
 		ImGui::SameLine();
@@ -275,15 +310,20 @@ namespace
 
 size_t OverlaySceneContextSize() { return sizeof(OverlaySceneContext); }
 void OverlaySceneConstruct(OverlaySceneContext* scene) { new (scene) OverlaySceneContext(); }
-void OverlaySceneDestroy(OverlaySceneContext* scene) { scene->~OverlaySceneContext(); }
+void OverlaySceneDestroy(OverlaySceneContext* scene)
+{
+	HydraHookProcessAudioStop(scene->capture);
+	scene->~OverlaySceneContext();
+}
 
 void OnOverlayConfigureEngine(HYDRAHOOK_ENGINE_CONFIG& cfg)
 {
 	cfg.CoreAudio.HookCoreAudio = TRUE;
 }
 
-void OnOverlayEngineHooked(OverlaySceneContext*, PHYDRAHOOK_ENGINE engine)
+void OnOverlayEngineHooked(OverlaySceneContext* scene, PHYDRAHOOK_ENGINE engine)
 {
+	scene->captureStatus = HydraHookProcessAudioStart(&scene->capture);
 	HYDRAHOOK_ARC_EVENT_CALLBACKS callbacks;
 	HYDRAHOOK_ARC_EVENT_CALLBACKS_INIT(&callbacks);
 	callbacks.EvtHydraHookARCPostGetBuffer = PostGet;
@@ -344,12 +384,14 @@ void RenderScene(OverlaySceneContext* scene)
 		if (!badge.rate || GetTickCount64() - scene->lastDrain >= 1000)
 			badge = scene->fallback.load();
 		constexpr const char* names[]{"Unknown", "Float32", "PCM8", "PCM16", "PCM24", "PCM32"};
-		if (badge.rate)
+		if (scene->usingMix)
+			ImGui::TextUnformatted("48000 Hz  2 ch  PCM16  |  Game mix");
+		else if (badge.rate)
 			ImGui::Text("%u Hz  %u ch  %s  |  %s", badge.rate, static_cast<unsigned>(badge.channels),
 				names[badge.encoding], badge.exact ? "Exact" : "Mix fallback (no PCM)");
 		else
 			ImGui::TextDisabled("Waiting for a supported WASAPI stream");
-		Spectrum(*scene, badge.rate ? badge.rate : 48000);
+		Spectrum(*scene, scene->usingMix || !badge.rate ? 48000 : badge.rate);
 		MeterRow("L", Meter::Measure(scene->history, &Stereo::left));
 		MeterRow("R", Meter::Measure(scene->history, &Stereo::right));
 		ImGui::TextDisabled("F12 HUD  |  Shift+F12 controls  |  DSP %s",
