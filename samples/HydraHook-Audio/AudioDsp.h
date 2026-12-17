@@ -79,6 +79,15 @@ namespace audio
 	{
 		std::atomic<bool> enabled{}, mute{}, limiter{}, night{};
 		std::atomic<float> gain{1.f};
+		std::atomic<uint64_t> generation{};
+
+		// The UI is the sole writer. Invalidate the previous envelope even
+		// when no audio packet arrives between bypass and re-enable.
+		void Bypass() noexcept
+		{
+			enabled.store(false);
+			++generation;
+		}
 
 		Settings Snapshot() const noexcept
 		{
