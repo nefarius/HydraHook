@@ -167,10 +167,20 @@ namespace audio
 	// prevents the pinned stream from processing its own host buffer.
 	struct PinnedDsp
 	{
-		std::atomic_flag processing{};
+		// Publish generation and ownership together. A delayed packet cannot
+		// claim an idle compressor after a newer pin has established its state.
+		static constexpr uint64_t Busy = uint64_t{1} << 63;
+		std::atomic<uint64_t> state{};
 		StreamSource owner{};
 		uint64_t ownerGeneration{};
 		AudioDsp pinned;
+
+		bool TryAcquire(uint64_t generation) noexcept
+		{
+			auto observed = state.load(std::memory_order_relaxed);
+			return observed <= generation && generation < Busy &&
+				state.compare_exchange_strong(observed, generation | Busy, std::memory_order_acquire);
+		}
 
 		template<uint32_t Capacity>
 		void Process(AudioRingBuffer<Capacity>& ring, bool visualize, StreamSource source,
@@ -178,16 +188,8 @@ namespace audio
 		{
 			// A target change may overlap the previous callback. Use packet-local
 			// state in that case so neither callback waits or shares an envelope.
-			if (!fx.enabled || processing.test_and_set(std::memory_order_acquire))
+			if (!fx.enabled || !TryAcquire(generation))
 			{
-				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
-				return;
-			}
-			// Authorization precedes this guard. A delayed callback must never
-			// replace a newer pin's envelope, even after the guard becomes free.
-			if (generation < ownerGeneration)
-			{
-				processing.clear(std::memory_order_release);
 				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
 				return;
 			}
@@ -198,7 +200,7 @@ namespace audio
 				pinned = {};
 			}
 			pinned.Process(ring, fmt, data, frames, silent, fx, source, visualize);
-			processing.clear(std::memory_order_release);
+			state.store(generation, std::memory_order_release);
 		}
 	};
 
