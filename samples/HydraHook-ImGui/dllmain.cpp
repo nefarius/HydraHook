@@ -69,6 +69,8 @@ struct OverlayHostContext
 
 	// Set from the scene's OverlayFrameState::acceptInput. The window-proc hook only feeds ImGui while it is set.
 	std::atomic<bool> acceptInput{ false };
+	std::atomic<bool> exclusiveInput{ false };
+	OverlayKeyOwnership keys;
 	std::atomic<HWND> inputWindow{ nullptr };
 	// Buttons this hook forwarded to ImGui, and whether that caused the Win32 backend to take capture.
 	std::atomic<uint32_t> forwardedButtons{ 0 };
@@ -301,6 +303,7 @@ static void DeliverPendingRelease(OverlayHostContext& ctx)
 static bool BeginOverlayFrame(OverlayHostContext& ctx)
 {
 	const OverlayFrameState state = UpdateOverlayState(ctx.scene);
+	ctx.exclusiveInput.store(state.acceptInput && state.exclusiveInput);
 	if (ctx.acceptInput.exchange(state.acceptInput) && !state.acceptInput)
 		RequestOverlayRelease(ctx);
 	DeliverPendingRelease(ctx);
@@ -1459,7 +1462,7 @@ static void ReleaseOverlayInput(OverlayHostContext& ctx, HWND hWnd, uint32_t gen
 }
 
 // The hook passes the engine handle registered in HookWindowProc as user data.
-static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, bool& consumed)
 {
 	OverlayHostContext* pCtx = HostFromEngine(static_cast<PHYDRAHOOK_ENGINE>(userData));
 	if (!pCtx)
@@ -1496,6 +1499,13 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 		ReleaseOverlayInput(ctx, hWnd, 0, true);
 		return 0;
 	}
+
+	// The Win32 backend queues most input and returns zero. An interactive
+	// scene can own those messages even outside its visible controls.
+	const bool exclusive = ctx.exclusiveInput.load() && !ctx.inputClosed.load();
+	consumed = ctx.keys.Filter(msg, wParam, lParam, exclusive);
+	if (consumed && msg == WM_INPUT)
+		return ::DefWindowProcW(hWnd, msg, wParam, lParam); // RIM_INPUT cleanup
 
 	// Hidden, waiting for a queued release, or tearing down: do not hand new input to ImGui.
 	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.acceptInput.load())
@@ -1535,6 +1545,8 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 		}
 	}
 
+	if (consumed && (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP || msg == WM_XBUTTONDBLCLK || msg == WM_UNICHAR))
+		return TRUE;
 	return handled;
 }
 

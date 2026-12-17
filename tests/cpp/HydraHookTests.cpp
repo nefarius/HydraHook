@@ -1037,13 +1037,32 @@ namespace
             static std::atomic<void*> seenUserData{ nullptr };
             int marker = 0;
             seenUserData = nullptr;
-            hook.SetMessageHandler([](void* userData, HWND, UINT msg, WPARAM, LPARAM) -> LRESULT
+            hook.SetMessageHandler([](void* userData, HWND, UINT msg, WPARAM, LPARAM param, bool& consumed) -> LRESULT
             {
+                consumed = IsOverlayInput(msg, param);
                 if (msg != WM_APP + 20)
                     return 0;
                 seenUserData = userData;
                 return 0x55;
             }, &marker);
+            OverlayKeyOwnership keys;
+            Check(!keys.Filter(WM_KEYDOWN, VK_SHIFT, 0, false) && !keys.Filter(WM_KEYUP, VK_SHIFT, 0, true),
+                  "release a game modifier held when controls opened", __FILE__, __LINE__);
+            Check(keys.Filter(WM_KEYDOWN, VK_RETURN, 0, true) && keys.Filter(WM_KEYUP, VK_RETURN, 0, false),
+                  "a panel key release stays suppressed after closing", __FILE__, __LINE__);
+            Check(IsOverlayInput(WM_KEYDOWN, 0) && IsOverlayInput(WM_KEYUP, 0) &&
+                  IsOverlayInput(WM_SYSKEYDOWN, 0) && IsOverlayInput(WM_CHAR, 0) &&
+                  IsOverlayInput(WM_LBUTTONUP, 0) && IsOverlayInput(WM_MOUSEMOVE, 0) &&
+                  IsOverlayInput(WM_MOUSEWHEEL, 0) && !IsOverlayInput(WM_CAPTURECHANGED, 0) &&
+                  !IsOverlayInput(WM_KILLFOCUS, 0) && !IsOverlayInput(WM_CLOSE, 0),
+                  "exclusive input covers keyboard and mouse only", __FILE__, __LINE__);
+            g_origMessages = 0;
+            SendMessageW(w2, WM_KEYDOWN, VK_RETURN, 0);
+            SendMessageW(w2, WM_KEYUP, VK_RETURN, 0);
+            SendMessageW(w2, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+            SendMessageW(w2, WM_LBUTTONUP, 0, 0);
+            Check(g_origMessages.load() == 0, "consumed zero-result input never reaches game", __FILE__, __LINE__);
+            Check(SendMessageW(w2, WM_APP + 1, 0, 0) == 0x1234, "normal forwarding still works", __FILE__, __LINE__);
             g_handlerCalls = 0;
             Check(SendMessageW(w2, WM_APP + 20, 0, 0) == 0x55, "user-data handler result", __FILE__, __LINE__);
             Check(seenUserData.load() == &marker, "user-data handler gets its pointer", __FILE__, __LINE__);

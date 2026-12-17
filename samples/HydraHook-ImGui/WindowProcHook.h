@@ -10,6 +10,52 @@
 #include <string>
 #include <unordered_map>
 
+// Only raw keyboard and mouse devices belong to the controls. Preserve HID
+// input (including controllers) and all window, focus and capture messages.
+inline bool IsOverlayInput(UINT message, LPARAM param)
+{
+	if (message == WM_INPUT)
+	{
+		RAWINPUTHEADER header{};
+		UINT size = sizeof(header);
+		return ::GetRawInputData(reinterpret_cast<HRAWINPUT>(param), RID_HEADER, &header, &size,
+			sizeof(header)) == sizeof(header) && (header.dwType == RIM_TYPEKEYBOARD || header.dwType == RIM_TYPEMOUSE);
+	}
+	return (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+		(message >= WM_MOUSEFIRST && message <= WM_MOUSELAST);
+}
+
+// Keep key releases paired across panel toggles (especially Shift+F12).
+class OverlayKeyOwnership
+{
+	enum Owner : uint8_t { Unknown, Game, Overlay };
+	std::atomic<Owner> owners_[256]{};
+
+public:
+	bool Filter(UINT msg, WPARAM key, LPARAM param, bool exclusive)
+	{
+		if (msg == WM_KILLFOCUS)
+			for (auto& owner : owners_)
+				owner.store(Unknown);
+		if (key < 256)
+		{
+			if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+			{
+				auto& owner = owners_[key];
+				if (!(param & (1L << 30)) || owner.load() == Unknown)
+					owner.store(exclusive ? Overlay : Game);
+				return exclusive || owner.load() == Overlay;
+			}
+			if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+			{
+				const auto owner = owners_[key].exchange(Unknown);
+				return owner == Overlay || (owner == Unknown && exclusive);
+			}
+		}
+		return exclusive && IsOverlayInput(msg, param);
+	}
+};
+
 // Per-window WNDPROC hook manager (Win32 only, no ImGui dependency, C++14 compatible).
 //
 // Installs a dispatcher through SetWindowLongPtrW. SetWindowSubclass is not used: it must
@@ -34,7 +80,8 @@ public:
 	// not wait for calls that already started with the old pointer: keep it valid until those
 	// calls have returned. A successful UnhookAll() before replacing (or freeing) is one way to
 	// guarantee that.
-	using MessageHandlerEx = LRESULT(*)(void*, HWND, UINT, WPARAM, LPARAM);
+	// Set consumed for messages whose documented handled result is zero.
+	using MessageHandlerEx = LRESULT(*)(void*, HWND, UINT, WPARAM, LPARAM, bool& consumed);
 	using ErrorLogger = void(*)(const char*);
 
 	static WindowProcHook& Instance()
@@ -512,10 +559,11 @@ private:
 		else if (handler || handlerEx)
 		{
 			handlerGuard.enterDepth();
-			const LRESULT handled = handlerEx ? handlerEx(userData, hWnd, msg, wParam, lParam)
+			bool consumed = false;
+			const LRESULT handled = handlerEx ? handlerEx(userData, hWnd, msg, wParam, lParam, consumed)
 				: handler(hWnd, msg, wParam, lParam);
 			handlerGuard.leave();
-			result = handled != 0
+			result = consumed || handled != 0
 				? handled
 				: (original ? ::CallWindowProcW(original, hWnd, msg, wParam, lParam)
 					: ::DefWindowProcW(hWnd, msg, wParam, lParam));

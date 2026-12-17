@@ -358,7 +358,7 @@ OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
 	}
 	if (!scene->visible)
 		Drain(*scene);
-	return {scene->visible || scene->cursorDirty, scene->interactive};
+	return {scene->visible || scene->cursorDirty, scene->interactive, scene->interactive};
 }
 
 void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO& io)

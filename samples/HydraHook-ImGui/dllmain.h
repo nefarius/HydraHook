@@ -42,6 +42,7 @@ struct OverlayFrameState
 {
 	bool render;      // Call RenderScene() this frame.
 	bool acceptInput; // Forward mouse and keyboard messages to ImGui.
+	bool exclusiveInput = false; // Keep keyboard and mouse input out of the game while interactive.
 };
 
 // Per-engine state of a scene. Each scene file defines this type. The host places it in the
