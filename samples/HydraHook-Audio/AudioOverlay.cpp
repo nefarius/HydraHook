@@ -107,8 +107,10 @@ namespace
 		// Bracket authorization with the selection generation. A rapid
 		// A -> B -> A switch can restore both IDs while changing the pin.
 		const auto generation = scene->params.generation.load();
-		const auto manual = scene->manual.load();
+		// Read the pin after claiming telemetry so a delayed producer cannot
+		// publish an older selection after its successor has published.
 		const bool meter = !scene->producing.test_and_set(std::memory_order_acquire);
+		const auto manual = scene->manual.load();
 		const bool selected = meter &&
 			scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent);
 		auto settings = scene->params.Snapshot();
