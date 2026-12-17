@@ -31,7 +31,6 @@ struct OverlaySceneContext
 	std::atomic_flag publishing{};
 	StreamSelector published, display;
 	PinnedDsp dsp;
-	std::atomic<uint64_t> selectionGeneration{};
 
 	// Render threads only.
 	std::mutex ui;
@@ -105,16 +104,16 @@ namespace
 		if (!fmt.Supported(frames))
 			return;
 		const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+		// Bracket authorization with the selection generation. A rapid
+		// A -> B -> A switch can restore both IDs while changing the pin.
+		const auto generation = scene->params.generation.load();
 		const auto manual = scene->manual.load();
 		const bool meter = !scene->producing.test_and_set(std::memory_order_acquire);
 		const bool selected = meter &&
 			scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent);
-		// Bracket authorization with the selection generation. A rapid
-		// A -> B -> A switch can restore both IDs while changing the pin.
-		const auto generation = scene->selectionGeneration.load();
 		auto settings = scene->params.Snapshot();
 		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId &&
-			generation == scene->selectionGeneration.load();
+			generation == scene->params.generation.load();
 		if (selected || settings.enabled)
 			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings, generation);
 		if (!meter)
@@ -231,10 +230,9 @@ namespace
 		const auto now = GetTickCount64();
 		const auto manual = scene.manual.load();
 		auto select = [&](uint64_t id) {
-			scene.params.enabled.store(false);
 			scene.dspTarget.store(0);
 			scene.manual.store(id);
-			++scene.selectionGeneration;
+			scene.params.Bypass();
 		};
 		char label[96];
 		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);
@@ -265,8 +263,15 @@ namespace
 			if (!scene.manual.load())
 				ImGui::TextDisabled("Select a stream to enable DSP");
 			ImGui::BeginDisabled(!scene.manual.load());
-			Check("Enable", scene.params.enabled);
-			scene.dspTarget.store(scene.params.enabled.load() ? scene.manual.load() : 0);
+			bool enabled = scene.params.enabled.load();
+			if (ImGui::Checkbox("Enable", &enabled))
+			{
+				scene.dspTarget.store(enabled ? scene.manual.load() : 0);
+				if (enabled)
+					scene.params.enabled.store(true);
+				else
+					scene.params.Bypass();
+			}
 			ImGui::SameLine();
 			Check("Mute", scene.params.mute);
 			if (ImGui::SliderFloat("Gain", &scene.gainDb, -36, 12, "%.1f dB", ImGuiSliderFlags_AlwaysClamp))

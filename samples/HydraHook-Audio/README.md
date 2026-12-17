@@ -12,7 +12,7 @@ F12 hides or shows the HUD. Shift+F12 opens or closes the interactive controls. 
 
 - Choose a 512, 1024 or 2048 frame Hann window, bars or curve, and an optional left-channel waveform. The 48 bands span 20 Hz–20 kHz; only frequencies resolved by the FFT below Nyquist contribute.
 - The meters show post-processing stereo RMS and peak in dBFS. Mono feeds both sides; multichannel visualization averages alternating channels, sharing an odd last channel. This is not a speaker-aware surround mix.
-- **In-place DSP** starts bypassed. Reduce playback volume before enabling gain (−36 to +12 dB), mute, soft limiting or Night Mode compression with makeup gain. These settings affect all channels of the selected stream. Hiding the HUD does not disable processing. Clear **Enable** to bypass.
+- **In-place DSP** starts bypassed. Reduce playback volume before enabling gain (−36 to +12 dB), mute, soft limiting or Night Mode compression with makeup gain. These settings affect all channels of the selected stream. Hiding the HUD does not disable processing. Clearing **Enable** bypasses DSP and resets the Night Mode compressor.
 
 ## Limits
 

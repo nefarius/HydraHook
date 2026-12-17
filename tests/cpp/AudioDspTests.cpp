@@ -89,12 +89,26 @@ namespace
 		fmt.rate = 48000;
 		sample = .1f;
 		dsp.Process(ring, true, first, fmt, data, 1, false, night, 3);
-		Require(ring.Drain(block, &source) == 1 && source == first && std::abs(sample - .2f) < .0001f,
+		Require(ring.Drain(block, &source) == 1 && source == first && std::abs(sample - .2f) < .0001f &&
+			std::abs(block[0].left - .2f) < .0001f,
 			"Late packet lost its own DSP or telemetry");
 		fmt.rate = 44100;
 		sample = .1f;
 		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
 		Require(std::abs(sample - .0875f) < .0001f, "Late packet displaced the current compressor");
+
+		PinnedDsp samePin;
+		Parameters params;
+		params.night = true;
+		params.enabled = true;
+		sample = 1.f;
+		samePin.Process(ring, false, second, fmt, data, 1, false, params.Snapshot(), params.generation.load());
+		params.Bypass();
+		Require(!params.Snapshot().enabled, "Bypass left DSP active");
+		params.enabled = true;
+		sample = .1f;
+		samePin.Process(ring, false, second, fmt, data, 1, false, params.Snapshot(), params.generation.load());
+		Require(std::abs(sample - .2f) < .0001f, "Re-enabling DSP reused a pre-bypass peak");
 	}
 
 	void Tracker()
