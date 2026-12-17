@@ -66,6 +66,7 @@ struct OverlayHostContext
 {
 	PHYDRAHOOK_ENGINE engine = nullptr;
 	OverlaySceneContext* scene = nullptr;
+	std::atomic<bool> resumeScene{};
 
 	// Set from the scene's OverlayFrameState::acceptInput. The window-proc hook only feeds ImGui while it is set.
 	std::atomic<bool> acceptInput{ false };
@@ -76,6 +77,7 @@ struct OverlayHostContext
 	std::atomic<HWND> inputWindow{ nullptr };
 	// Buttons this hook forwarded to ImGui, and whether that caused the Win32 backend to take capture.
 	std::atomic<uint32_t> forwardedButtons{ 0 };
+	std::atomic<uint32_t> deferredButtons{ 0 };
 	std::atomic<bool> overlayOwnsCapture{ false };
 	std::atomic<bool> releasePending{ false };
 	std::atomic<int> releaseAttempts{ 0 };
@@ -176,6 +178,12 @@ static constexpr size_t AlignUp(size_t value, size_t alignment)
 
 struct ImGuiScope
 {
+	void ClearDeferredButtons()
+	{
+		if (const auto buttons = ctx_.deferredButtons.exchange(0))
+			ClearImGuiWin32Buttons(ctx_.inputWindow.load(), buttons, false);
+	}
+
 	explicit ImGuiScope(OverlayHostContext& ctx) : ctx_(ctx)
 	{
 		const DWORD self = ::GetCurrentThreadId();
@@ -188,6 +196,7 @@ struct ImGuiScope
 		ctx_.imguiOwner.store(self, std::memory_order_relaxed);
 		locked_ = true;
 		acquired_ = true;
+		ClearDeferredButtons();
 	}
 
 	ImGuiScope(OverlayHostContext& ctx, std::chrono::milliseconds timeout) : ctx_(ctx)
@@ -203,6 +212,7 @@ struct ImGuiScope
 			ctx_.imguiOwner.store(self, std::memory_order_relaxed);
 			locked_ = true;
 			acquired_ = true;
+			ClearDeferredButtons();
 		}
 	}
 
@@ -413,8 +423,12 @@ void EvtHydraHookGameHooked(
 {
 	// Present, Present1 and resize hooks can announce the same renderer. A context kept alive
 	// after an incomplete unhook also lands here and must not be replaced.
-	if (HydraHookEngineGetCustomContext(EngineHandle) != nullptr)
+	if (auto* retained = HostFromEngine(EngineHandle))
+	{
+		if (retained->scene && retained->resumeScene.exchange(false))
+			OnOverlayEngineHooked(retained->scene, EngineHandle);
 		return;
+	}
 
 	HydraHookEngineLogInfo("Loading ImGui plugin");
 
@@ -512,6 +526,11 @@ void EvtHydraHookGameUnhooked(
 	// A handler that called unhook itself, stalled past the timeout, or could not yet process
 	// the capture-release message cannot be waited on; destroying the context under it is a
 	// use-after-free, so only drop our own render targets when GPU completion is confirmed.
+	if (ctx->scene)
+	{
+		OnOverlayStopRequested(ctx->scene);
+		ctx->resumeScene.store(true);
+	}
 	const bool windowDrained = UnhookWindowProc(*ctx);
 	// Stop scene workers once engine callbacks drain, even if window or GPU
 	// cleanup has to retain the renderer. No backend state is needed here.
@@ -1465,10 +1484,13 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 	// buttons in the backend mask without releasing or taking capture for the host.
 	if (msg == WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam) != hWnd)
 	{
-		const uint32_t buttons = ctx.forwardedButtons.exchange(0);
 		ctx.overlayOwnsCapture.store(false);
-		ImGuiScope scope(ctx);
-		ClearImGuiWin32Buttons(hWnd, buttons, false);
+		// ReleaseCapture can synchronously re-enter here while the renderer
+		// is stalled. The next ImGui lock owner can clear the backend mask.
+		ctx.deferredButtons.fetch_or(ctx.forwardedButtons.exchange(0));
+		ImGuiScope scope(ctx, std::chrono::milliseconds(0));
+		if (scope.owns_lock())
+			scope.ClearDeferredButtons();
 		return 0;
 	}
 

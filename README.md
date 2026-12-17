@@ -68,7 +68,7 @@ Dependencies (`spdlog`, `detours`, `imgui`, `directxtk`, `opencv4`) are declared
 
 ### Tests
 
-`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. CI checks the process audio exports on x86 and x64. On Windows build 20348 or later the process-loopback smoke test starts a silent render client before capture and checks early stop. Activation and initialization errors fail the test. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
+`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. CI checks the process audio exports on x86 and x64. On Windows build 20348 or later the process-loopback smoke test starts a silent render client before capture and checks early stop. A Windows thread that releases an activation handler can keep the DLL mapped until that thread exits. Activation and initialization errors fail the test. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
 
 `Release_LIB` builds the C++ tests for the selected platform. Executables are written to `bin\x64` or `bin\x86`:
 

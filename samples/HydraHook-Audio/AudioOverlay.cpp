@@ -38,6 +38,7 @@ struct OverlaySceneContext
 	bool visible{true}, interactive{}, cursorDirty{}, curve{}, waveform{};
 	int resolution{1};
 	float gainDb{};
+	std::mutex captureMutex;
 	HYDRAHOOK_PROCESS_AUDIO capture{};
 	HRESULT captureStatus = S_FALSE;
 	UINT32 mixDropped{};
@@ -166,11 +167,16 @@ namespace
 			scene.lastSignal = now;
 
 		std::array<HYDRAHOOK_AUDIO_FRAME, 2048> frames;
-		for (int pass = 0; scene.capture && pass < 8; ++pass)
+		for (int pass = 0; pass < 8; ++pass)
 		{
 			UINT32 count{};
-			scene.captureStatus = HydraHookProcessAudioRead(scene.capture, frames.data(),
-				static_cast<UINT32>(frames.size()), &count, &scene.mixDropped);
+			{
+				std::unique_lock reader(scene.captureMutex, std::try_to_lock);
+				if (!reader || !scene.capture)
+					break;
+				scene.captureStatus = HydraHookProcessAudioRead(scene.capture, frames.data(),
+					static_cast<UINT32>(frames.size()), &count, &scene.mixDropped);
+			}
 			if (!count)
 				break;
 			scene.lastMix = now;
@@ -340,7 +346,7 @@ size_t OverlaySceneContextSize() { return sizeof(OverlaySceneContext); }
 void OverlaySceneConstruct(OverlaySceneContext* scene) { new (scene) OverlaySceneContext(); }
 void OverlaySceneDestroy(OverlaySceneContext* scene)
 {
-	OnOverlayShutdown(scene);
+	OnOverlayStopRequested(scene);
 	scene->~OverlaySceneContext();
 }
 
@@ -351,7 +357,16 @@ void OnOverlayConfigureEngine(HYDRAHOOK_ENGINE_CONFIG& cfg)
 
 void OnOverlayEngineHooked(OverlaySceneContext* scene, PHYDRAHOOK_ENGINE engine)
 {
-	scene->captureStatus = HydraHookProcessAudioStart(&scene->capture);
+	{
+		std::lock_guard lock(scene->captureMutex);
+		if (!scene->capture)
+		{
+			scene->lastMix = 0;
+			scene->mix.fill({});
+			scene->mixDropped = 0;
+			scene->captureStatus = HydraHookProcessAudioStart(&scene->capture);
+		}
+	}
 	HYDRAHOOK_ARC_EVENT_CALLBACKS callbacks;
 	HYDRAHOOK_ARC_EVENT_CALLBACKS_INIT(&callbacks);
 	callbacks.EvtHydraHookARCPostGetBuffer = PostGet;
@@ -394,8 +409,11 @@ void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO& io)
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 }
 
-void OnOverlayShutdown(OverlaySceneContext* scene)
+void OnOverlayShutdown(OverlaySceneContext*) {}
+
+void OnOverlayStopRequested(OverlaySceneContext* scene)
 {
+	std::lock_guard lock(scene->captureMutex);
 	HydraHookProcessAudioStop(scene->capture);
 	scene->capture = nullptr;
 }

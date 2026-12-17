@@ -62,11 +62,68 @@ struct _HYDRAHOOK_PROCESS_AUDIO
 
 namespace
 {
-    class Activation final : public Microsoft::WRL::RuntimeClass<
+    // A foreign Release can still be returning through DLL code after its
+    // decrement. Share one loader reference per releasing thread across all
+    // captures. A threadpool wait requires no parked capture worker.
+    struct ReleaseWait
+    {
+        HMODULE module;
+        HANDLE thread;
+    };
+
+    void CALLBACK ReleaseModule(PTP_CALLBACK_INSTANCE instance, void* context, PTP_WAIT wait, TP_WAIT_RESULT)
+    {
+        std::unique_ptr<ReleaseWait> release(static_cast<ReleaseWait*>(context));
+        FreeLibraryWhenCallbackReturns(instance, release->module);
+        CloseHandle(release->thread);
+        CloseThreadpoolWait(wait);
+    }
+
+    bool ProtectReleaseThread() noexcept
+    {
+        static thread_local bool protectedThread = false;
+        if (protectedThread)
+            return true;
+        HMODULE module{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&ReleaseModule), &module))
+            return false;
+
+        // If a wait cannot be armed, conservatively retain this reference.
+        protectedThread = true;
+        HANDLE thread{};
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+            &thread, SYNCHRONIZE, FALSE, 0))
+            return true;
+        auto* context = new (std::nothrow) ReleaseWait{module, thread};
+        const auto wait = context ? CreateThreadpoolWait(ReleaseModule, context, nullptr) : nullptr;
+        if (wait)
+            SetThreadpoolWait(wait, thread, nullptr);
+        else
+        {
+            delete context;
+            CloseHandle(thread);
+        }
+        return true;
+    }
+
+    using ActivationBase = Microsoft::WRL::RuntimeClass<
         Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
-        IActivateAudioInterfaceCompletionHandler, Microsoft::WRL::FtmBase>
+        IActivateAudioInterfaceCompletionHandler, Microsoft::WRL::FtmBase>;
+
+    class Activation final : public ActivationBase
     {
     public:
+        const DWORD worker = GetCurrentThreadId();
+        std::atomic<bool> retainWorkerReference{};
+
+        ULONG STDMETHODCALLTYPE Release() override
+        {
+            if (GetCurrentThreadId() != worker && !ProtectReleaseThread())
+                retainWorkerReference.store(true);
+            return ActivationBase::Release();
+        }
+
         HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         ~Activation() { if (ready) CloseHandle(ready); }
 
@@ -77,7 +134,7 @@ namespace
         }
     };
 
-    HRESULT Capture(HYDRAHOOK_PROCESS_AUDIO state)
+    HRESULT Capture(HYDRAHOOK_PROCESS_AUDIO state, bool& retainModule)
     {
         if (WaitForSingleObject(state->stop, 0) == WAIT_OBJECT_0)
             return S_OK;
@@ -94,16 +151,15 @@ namespace
         ComPtr<IActivateAudioInterfaceAsyncOperation> operation;
         HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             __uuidof(IAudioClient), &activation, completion.Get(), &operation);
-        if (FAILED(hr))
-            return hr;
-
-        // The event only means GetActivateResult is ready. Windows retains
-        // the handler through callback return and release of the operation.
-        if (WaitForSingleObject(completion->ready, INFINITE) != WAIT_OBJECT_0)
-            return HRESULT_FROM_WIN32(GetLastError());
         ComPtr<IUnknown> result;
         HRESULT activated{};
-        hr = operation->GetActivateResult(&activated, &result);
+        if (SUCCEEDED(hr))
+        {
+            if (WaitForSingleObject(completion->ready, INFINITE) == WAIT_OBJECT_0)
+                hr = operation->GetActivateResult(&activated, &result);
+            else
+                hr = HRESULT_FROM_WIN32(GetLastError());
+        }
         operation.Reset();
         // Keep the worker's strong reference until the concrete WRL handler
         // has no external references. Do this even on failure or early Stop.
@@ -115,6 +171,7 @@ namespace
                 break;
             Sleep(1);
         }
+        retainModule = completion->retainWorkerReference.load();
         completion.Reset();
         if (WaitForSingleObject(state->stop, 0) == WAIT_OBJECT_0)
             return S_OK;
@@ -169,15 +226,18 @@ namespace
     {
         auto state = static_cast<HYDRAHOOK_PROCESS_AUDIO>(context);
         const auto module = state->module;
+        bool retainModule = false;
         const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(hr))
         {
-            state->status.store(Capture(state));
+            state->status.store(Capture(state, retainModule));
             CoUninitialize();
         }
         else
             state->status.store(hr);
         state->Release();
+        if (retainModule)
+            return 0; // Could not prove quiescence. Retain the module for safety.
         g_releasingWorkerReference = true;
         FreeLibraryAndExitThread(module, 0);
     }

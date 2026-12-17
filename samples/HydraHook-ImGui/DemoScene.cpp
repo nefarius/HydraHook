@@ -86,6 +86,8 @@ void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO&)
 {
 }
 
+void OnOverlayStopRequested(OverlaySceneContext*) {}
+
 void OnOverlayShutdown(OverlaySceneContext* scene)
 {
 	scene->visible.store(true);

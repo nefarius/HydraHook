@@ -212,6 +212,8 @@ void OnOverlayContextCreated(OverlaySceneContext* scene, ImGuiIO& io)
 	scene->menuToggle.Reset();
 }
 
+void OnOverlayStopRequested(OverlaySceneContext*) {}
+
 void OnOverlayShutdown(OverlaySceneContext* scene)
 {
 	std::lock_guard<std::mutex> lock(scene->mutex);

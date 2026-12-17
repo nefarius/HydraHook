@@ -86,8 +86,6 @@ public:
 		bool forwardRelease = false, suppress = exclusive;
 		for (unsigned i = 0; i < 5; ++i)
 		{
-			if (flags & (RI_MOUSE_BUTTON_1_DOWN << (2 * i)))
-				suppress |= Press(rawButtons_[i], exclusive, false);
 			if (flags & (RI_MOUSE_BUTTON_1_UP << (2 * i)))
 			{
 				const bool owned = Release(rawButtons_[i], exclusive);
@@ -95,7 +93,12 @@ public:
 				suppress |= owned;
 			}
 		}
-		return suppress && !forwardRelease;
+		const bool consumed = suppress && !forwardRelease;
+		// All downs in this report go to the same recipient as its ups.
+		for (unsigned i = 0; i < 5; ++i)
+			if (flags & (RI_MOUSE_BUTTON_1_DOWN << (2 * i)))
+				Press(rawButtons_[i], consumed, false);
+		return consumed;
 	}
 
 	bool Filter(UINT msg, WPARAM key, LPARAM param, bool exclusive, bool* shortcut = nullptr)

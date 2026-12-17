@@ -67,6 +67,8 @@ void OverlaySceneDestroy(OverlaySceneContext* scene);
 OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool closeRequested);
 // Called right after ImGui::CreateContext() and the default style are set up.
 void OnOverlayContextCreated(OverlaySceneContext* scene, ImGuiIO& io);
+// Runs even if a callback outlives the drain timeout. Synchronize outstanding readers.
+void OnOverlayStopRequested(OverlaySceneContext* scene);
 // After engine callbacks drain, before backend teardown. Must tolerate retained renderer resources.
 void OnOverlayShutdown(OverlaySceneContext* scene);
 void RenderScene(OverlaySceneContext* scene);

@@ -325,13 +325,15 @@ namespace
         HydraHookProcessAudioStop(capture);
         CHECK_AUDIO(hr == S_OK && count > 0 && count <= 512);
 
-        // A caller can also detach before activation completes.
-        for (int attempt = 0; attempt < 4; ++attempt)
+        // Overlap activations and retire them in reverse order. Stop must
+        // tolerate another session using the same COM callback thread.
+        HYDRAHOOK_PROCESS_AUDIO pending[4]{};
+        for (auto& session : pending)
+            CHECK_HR(HydraHookProcessAudioStart(&session));
+        for (int attempt = 3; attempt >= 0; --attempt)
         {
-            if (!CHECK_HR(HydraHookProcessAudioStart(&capture)))
-                break;
-            Sleep(attempt);
-            HydraHookProcessAudioStop(capture);
+            HydraHookProcessAudioStop(pending[attempt]);
+            Sleep(1);
         }
     }
 

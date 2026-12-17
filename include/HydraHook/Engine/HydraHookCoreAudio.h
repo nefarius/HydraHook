@@ -108,6 +108,7 @@ HYDRAHOOK_API HRESULT HydraHookProcessAudioRead(
 /** Release the handle once, after reads end. NULL is accepted. Signals
  * asynchronous stop without waiting for COM or calling back into the owner.
  * The worker retains its module while Windows holds the activation handler.
+ * Foreign release threads can delay physical DLL unload until thread exit.
  */
 HYDRAHOOK_API VOID HydraHookProcessAudioStop(_In_opt_ HYDRAHOOK_PROCESS_AUDIO Capture);
 

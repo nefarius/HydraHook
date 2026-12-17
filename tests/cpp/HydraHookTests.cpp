@@ -1077,6 +1077,15 @@ namespace
                 packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_5_UP;
                 Check(keys.FilterRaw(packet, !panel) == panel, "raw button release", __FILE__, __LINE__);
             }
+            for (const bool panel : {false, true})
+            {
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_DOWN;
+                Check(keys.FilterRaw(packet, panel) == panel, "mixed report initial down", __FILE__, __LINE__);
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_1_UP | RI_MOUSE_BUTTON_2_DOWN;
+                Check(keys.FilterRaw(packet, !panel) == panel, "mixed report follows release", __FILE__, __LINE__);
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_2_UP;
+                Check(keys.FilterRaw(packet, !panel) == panel, "mixed report pairs second release", __FILE__, __LINE__);
+            }
             packet.header.dwType = RIM_TYPEHID;
             Check(!keys.FilterRaw(packet, true), "preserve raw HID", __FILE__, __LINE__);
             bool shortcut{};
