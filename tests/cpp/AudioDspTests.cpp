@@ -32,6 +32,33 @@ namespace
 		Require(packet(1, 1100), "auto resumes after manual selection");
 	}
 
+	void PinnedPackets()
+	{
+		AudioRingBuffer<4> ring;
+		PinnedDsp dsp;
+		Settings gain{true, false, false, false, .25f};
+		Format fmt{Encoding::Float32, 48000, 1, 32, 32, 4, true};
+		StreamSource first{1, {48000, 1, 1, true}}, second{2, {44100, 1, 1, true}};
+		float sample = 1.f;
+		auto* data = reinterpret_cast<unsigned char*>(&sample);
+		std::array<Stereo, 4> block{};
+		dsp.Process(ring, false, first, fmt, data, 1, false, gain);
+		Require(sample == .25f && !ring.Drain(block), "Meter contention bypassed gain or wrote to ring");
+		dsp.processing.test_and_set();
+		dsp.Process(ring, false, first, fmt, data, 1, false, gain);
+		Require(sample == .0625f && !ring.Drain(block), "Overlapping target lost gain");
+		dsp.processing.clear();
+		dsp.Process(ring, true, first, fmt, data, 1, false, {});
+		fmt.rate = 44100;
+		sample = .5f;
+		dsp.Process(ring, true, second, fmt, data, 1, false, {});
+		StreamSource source;
+		Require(ring.Drain(block, &source) == 1 && source == first && block[0].left == .0625f,
+			"Queued audio crossed a stream boundary");
+		Require(ring.Drain(block, &source) == 1 && source == second && block[0].left == .5f,
+			"Wrong format after handoff");
+	}
+
 	void Tracker()
 	{
 		AudioBufferTracker tracker;
@@ -189,6 +216,7 @@ namespace
 void RunAudioDspTests()
 {
 	Selection();
+	PinnedPackets();
 	Tracker();
 	Ring();
 	Codecs();
