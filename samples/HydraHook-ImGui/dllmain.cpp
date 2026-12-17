@@ -71,6 +71,11 @@ struct OverlayHostContext
 	// Set from the scene's OverlayFrameState::acceptInput. The window-proc hook only feeds ImGui while it is set.
 	OverlayInputState input;
 	OverlayKeyOwnership keys;
+	DeferredKeyReleases deferredKeys;
+	// Non-owning identities only. Never dereference a cached presenter.
+	IDirect3DDevice9* presentingDevice{};
+	std::atomic<IDXGISwapChain*> presentingChain{};
+	HWND presentingWindow{};
 	std::atomic<ULONGLONG> lastFrame{};
 	std::atomic<HWND> inputWindow{ nullptr };
 	// Buttons this hook forwarded to ImGui, and whether that caused the Win32 backend to take capture.
@@ -176,8 +181,12 @@ static constexpr size_t AlignUp(size_t value, size_t alignment)
 
 struct ImGuiScope
 {
-	void ClearDeferredButtons()
+	void ClearDeferredInput()
 	{
+		ctx_.deferredKeys.Drain([&](WPARAM key, LPARAM flags) {
+			if (ImGui::GetCurrentContext() && ImGui::GetIO().BackendPlatformUserData)
+				ImGui_ImplWin32_WndProcHandler(ctx_.inputWindow.load(), WM_KEYUP, key, flags);
+		});
 		if (const auto buttons = ctx_.deferredButtons.exchange(0))
 			ClearImGuiWin32Buttons(ctx_.inputWindow.load(), buttons, false);
 	}
@@ -194,7 +203,7 @@ struct ImGuiScope
 		ctx_.imguiOwner.store(self, std::memory_order_relaxed);
 		locked_ = true;
 		acquired_ = true;
-		ClearDeferredButtons();
+		ClearDeferredInput();
 	}
 
 	ImGuiScope(OverlayHostContext& ctx, std::chrono::milliseconds timeout) : ctx_(ctx)
@@ -210,7 +219,7 @@ struct ImGuiScope
 			ctx_.imguiOwner.store(self, std::memory_order_relaxed);
 			locked_ = true;
 			acquired_ = true;
-			ClearDeferredButtons();
+			ClearDeferredInput();
 		}
 	}
 
@@ -310,16 +319,35 @@ static void DeliverPendingRelease(OverlayHostContext& ctx)
 
 // Asks the scene what to do this frame. Losing input acceptance queues the same release as hiding.
 // Returns whether the scene should render.
-static bool BeginOverlayFrame(OverlayHostContext& ctx)
+struct PendingOverlayFrame
 {
-	ctx.lastFrame.store(GetTickCount64());
+	uint64_t snapshot;
+	OverlayFrameState state;
+
+	void Submitted(OverlayHostContext& ctx) const
+	{
+		if (state.acceptInput && ctx.input.Publish(snapshot, true, state.exclusiveInput))
+			RequestOverlayRelease(ctx);
+		ctx.lastFrame.store(GetTickCount64());
+	}
+};
+
+static PendingOverlayFrame BeginOverlayFrame(OverlayHostContext& ctx)
+{
 	const auto snapshot = ctx.input.Snapshot();
-	const bool closeRequested = OverlayInputState::CloseRequested(snapshot);
-	const OverlayFrameState state = UpdateOverlayState(ctx.scene, closeRequested);
-	if (ctx.input.Publish(snapshot, state.acceptInput, state.exclusiveInput))
+	const auto state = UpdateOverlayState(ctx.scene, OverlayInputState::CloseRequested(snapshot));
+	// Release immediately, but only take input after drawing on the intended target.
+	if (!state.acceptInput && ctx.input.Publish(snapshot, false, false))
 		RequestOverlayRelease(ctx);
 	DeliverPendingRelease(ctx);
-	return state.render;
+	return {snapshot, state};
+}
+
+static bool IsOverlayChain(OverlayHostContext& ctx, IDXGISwapChain* chain)
+{
+	DXGI_SWAP_CHAIN_DESC desc{};
+	return ctx.presentingChain.load() == chain && SUCCEEDED(chain->GetDesc(&desc)) &&
+		desc.OutputWindow == ctx.presentingWindow;
 }
 
 template<typename Context>
@@ -347,20 +375,20 @@ static constexpr ShaderResourceStage<ID3D11DeviceContext> d3d11Stages[] = {
 // D3D10 and D3D11 may enter Present with the back buffer unbound. Bind it for
 // the overlay draw and restore all game render targets before returning.
 template<typename Resource, typename DepthView, typename ShaderView, typename Device, typename Context, typename Target, size_t StageCount>
-static void DrawToBackBuffer(IDXGISwapChain* chain, Device* device, Context* context,
+static bool DrawToBackBuffer(IDXGISwapChain* chain, Device* device, Context* context,
 	ComPtr<Target>& target, const ShaderResourceStage<Context> (&stages)[StageCount], void (*draw)(ImDrawData*))
 {
 	// Key the view by the presenting chain's actual buffer without retaining the chain.
 	ComPtr<Resource> buffer;
 	if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&buffer))))
-		return;
+		return false;
 	ComPtr<Resource> cachedBuffer;
 	if (target)
 		target->GetResource(&cachedBuffer);
 	if (cachedBuffer.Get() != buffer.Get())
 	{
 		if (FAILED(device->CreateRenderTargetView(buffer.Get(), nullptr, target.ReleaseAndGetAddressOf())))
-			return;
+			return false;
 	}
 
 	Target* previous[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -384,6 +412,7 @@ static void DrawToBackBuffer(IDXGISwapChain* chain, Device* device, Context* con
 	for (auto* view : previous)
 		if (view)
 			view->Release();
+	return true;
 }
 
 OverlaySceneContext* OverlaySceneFromContext(void* context) noexcept
@@ -648,6 +677,8 @@ void EvtHydraHookD3D9Present(
 
 		HydraHookEngineLogInfo("ImGui (DX9) initialized");
 
+		ctx.presentingDevice = pDevice;
+		ctx.presentingWindow = params.hFocusWindow;
 		HookWindowProc(ctx, params.hFocusWindow);
 
 		return true;
@@ -656,7 +687,10 @@ void EvtHydraHookD3D9Present(
 	if (!initialized)
 		return;
 
-	if (!BeginOverlayFrame(ctx))
+	if (ctx.presentingDevice != pDevice || (hDestWindowOverride && hDestWindowOverride != ctx.presentingWindow))
+		return;
+	const auto frame = BeginOverlayFrame(ctx);
+	if (!frame.state.render)
 		return;
 
 	ImGuiScope imguiFrame(ctx);
@@ -671,7 +705,8 @@ void EvtHydraHookD3D9Present(
 	if (SUCCEEDED(pDevice->BeginScene()))
 	{
 		ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
-		pDevice->EndScene();
+		if (SUCCEEDED(pDevice->EndScene()))
+			frame.Submitted(ctx);
 	}
 }
 
@@ -773,8 +808,9 @@ void EvtHydraHookD3D10Present(
 			return false;
 		}
 
-		DXGI_SWAP_CHAIN_DESC sd;
-		pSwapChain->GetDesc(&sd);
+		DXGI_SWAP_CHAIN_DESC sd{};
+		if (FAILED(pSwapChain->GetDesc(&sd)))
+			return false;
 
 		HydraHookEngineLogInfo("Initializing ImGui");
 
@@ -783,6 +819,8 @@ void EvtHydraHookD3D10Present(
 
 		HydraHookEngineLogInfo("ImGui (DX10) initialized");
 
+		ctx.presentingWindow = sd.OutputWindow;
+		ctx.presentingChain.store(pSwapChain);
 		HookWindowProc(ctx, sd.OutputWindow);
 
 		return true;
@@ -791,7 +829,10 @@ void EvtHydraHookD3D10Present(
 	if (!initialized)
 		return;
 
-	if (!BeginOverlayFrame(ctx))
+	if (!IsOverlayChain(ctx, pSwapChain))
+		return;
+	const auto frame = BeginOverlayFrame(ctx);
+	if (!frame.state.render)
 		return;
 
 	ImGuiScope imguiFrame(ctx);
@@ -804,8 +845,9 @@ void EvtHydraHookD3D10Present(
 
 	RenderScene(ctx.scene);
 
-	DrawToBackBuffer<ID3D10Resource, ID3D10DepthStencilView, ID3D10ShaderResourceView>(pSwapChain, ctx.d3d10Device.Get(),
-		ctx.d3d10Device.Get(), ctx.d3d10Target, d3d10Stages, ImGui_ImplDX10_RenderDrawData);
+	if (DrawToBackBuffer<ID3D10Resource, ID3D10DepthStencilView, ID3D10ShaderResourceView>(pSwapChain, ctx.d3d10Device.Get(),
+		ctx.d3d10Device.Get(), ctx.d3d10Target, d3d10Stages, ImGui_ImplDX10_RenderDrawData))
+		frame.Submitted(ctx);
 }
 
 void EvtHydraHookD3D10PreResizeBuffers(
@@ -853,8 +895,9 @@ void EvtHydraHookD3D11Present(
 			return false;
 		}
 
-		DXGI_SWAP_CHAIN_DESC sd;
-		pSwapChain->GetDesc(&sd);
+		DXGI_SWAP_CHAIN_DESC sd{};
+		if (FAILED(pSwapChain->GetDesc(&sd)))
+			return false;
 
 		HydraHookEngineLogInfo("Initializing ImGui");
 
@@ -863,6 +906,8 @@ void EvtHydraHookD3D11Present(
 
 		HydraHookEngineLogInfo("ImGui (DX11) initialized");
 
+		ctx.presentingWindow = sd.OutputWindow;
+		ctx.presentingChain.store(pSwapChain);
 		HookWindowProc(ctx, sd.OutputWindow);
 
 		return true;
@@ -871,7 +916,10 @@ void EvtHydraHookD3D11Present(
 	if (!initialized)
 		return;
 
-	if (!BeginOverlayFrame(ctx))
+	if (!IsOverlayChain(ctx, pSwapChain))
+		return;
+	const auto frame = BeginOverlayFrame(ctx);
+	if (!frame.state.render)
 		return;
 
 	ImGuiScope imguiFrame(ctx);
@@ -883,8 +931,9 @@ void EvtHydraHookD3D11Present(
 
 	RenderScene(ctx.scene);
 
-	DrawToBackBuffer<ID3D11Resource, ID3D11DepthStencilView, ID3D11ShaderResourceView>(pSwapChain, ctx.d3d11Device.Get(),
-		ctx.d3d11Context.Get(), ctx.d3d11Target, d3d11Stages, ImGui_ImplDX11_RenderDrawData);
+	if (DrawToBackBuffer<ID3D11Resource, ID3D11DepthStencilView, ID3D11ShaderResourceView>(pSwapChain, ctx.d3d11Device.Get(),
+		ctx.d3d11Context.Get(), ctx.d3d11Target, d3d11Stages, ImGui_ImplDX11_RenderDrawData))
+		frame.Submitted(ctx);
 }
 
 //
@@ -1221,8 +1270,12 @@ void EvtHydraHookD3D12Present(
 			return false;
 		}
 
-		DXGI_SWAP_CHAIN_DESC sd;
-		pSwapChain->GetDesc(&sd);
+		DXGI_SWAP_CHAIN_DESC sd{};
+		if (FAILED(pSwapChain->GetDesc(&sd)))
+		{
+			D3D12_CleanupInitResources(ctx);
+			return false;
+		}
 
 		ImGui_ImplDX12_InitInfo init_info = {};
 		init_info.Device = d.pDevice;
@@ -1244,6 +1297,8 @@ void EvtHydraHookD3D12Present(
 
 		ImGui_ImplWin32_Init(sd.OutputWindow);
 		HydraHookEngineLogInfo("ImGui (DX12) initialized");
+		ctx.presentingWindow = sd.OutputWindow;
+		ctx.presentingChain.store(pSwapChain);
 		HookWindowProc(ctx, sd.OutputWindow);
 		return true;
 	}, true);
@@ -1251,27 +1306,22 @@ void EvtHydraHookD3D12Present(
 	if (!initialized || !currentQueue || currentQueue.Get() != d.pCommandQueue)
 		return;
 
-	// Only a submitted frame may take exclusive input or refresh the
-	// recovery heartbeat. Hiding or releasing input still takes effect now.
-	const auto snapshot = ctx.input.Snapshot();
-	const bool closing = OverlayInputState::CloseRequested(snapshot);
-	const auto state = UpdateOverlayState(ctx.scene, closing);
-	if (!state.acceptInput && ctx.input.Publish(snapshot, false, false))
-		RequestOverlayRelease(ctx);
-	DeliverPendingRelease(ctx);
-	if (!state.render)
+	if (!IsOverlayChain(ctx, pSwapChain))
+		return;
+	const auto frame = BeginOverlayFrame(ctx);
+	if (!frame.state.render)
 		return;
 
 	ImGuiScope imguiFrame(ctx);
 
-	UINT backBufferIdx = 0;
-	IDXGISwapChain3* pSwapChain3 = nullptr;
-	if (SUCCEEDED(pSwapChain->QueryInterface(IID_PPV_ARGS(&pSwapChain3))))
-	{
-		backBufferIdx = pSwapChain3->GetCurrentBackBufferIndex();
-		pSwapChain3->Release();
-	}
-	if (backBufferIdx >= d.numBackBuffers || !d.mainRenderTargetResource[backBufferIdx])
+	ComPtr<IDXGISwapChain3> chain3;
+	if (FAILED(pSwapChain->QueryInterface(IID_PPV_ARGS(&chain3))))
+		return;
+	const UINT backBufferIdx = chain3->GetCurrentBackBufferIndex();
+	ComPtr<ID3D12Resource> currentBuffer;
+	if (backBufferIdx >= d.numBackBuffers ||
+		FAILED(pSwapChain->GetBuffer(backBufferIdx, IID_PPV_ARGS(&currentBuffer))) ||
+		!currentBuffer || currentBuffer.Get() != d.mainRenderTargetResource[backBufferIdx])
 		return;
 
 	// Only wait when reusing an allocator still in flight. Present can overlap GPU work.
@@ -1312,9 +1362,7 @@ void EvtHydraHookD3D12Present(
 		return;
 
 	d.pCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList* const*)&d.pCommandList);
-	if (state.acceptInput && ctx.input.Publish(snapshot, true, state.exclusiveInput))
-		RequestOverlayRelease(ctx);
-	ctx.lastFrame.store(GetTickCount64());
+	frame.Submitted(ctx);
 	const UINT64 nextFence = d.fenceLastSignaledValue + 1;
 	const HRESULT signalHr = d.pCommandQueue->Signal(d.pFence, nextFence);
 	if (SUCCEEDED(signalHr))
@@ -1353,7 +1401,6 @@ void EvtHydraHookD3D12PreResizeBuffers(
 	PHYDRAHOOK_EVT_PRE_EXTENSION Extension
 )
 {
-	(void)pSwapChain;
 	(void)BufferCount;
 	(void)Width;
 	(void)Height;
@@ -1366,6 +1413,8 @@ void EvtHydraHookD3D12PreResizeBuffers(
 	OverlayHostContext& ctx = *pCtx;
 
 	ImGuiScope imguiDevice(ctx);
+	if (ctx.presentingChain.load() != pSwapChain)
+		return;
 	ctx.d3d12.overlayReleasedForResize = false;
 	if (!ImGui::GetCurrentContext() || !ImGui::GetIO().BackendRendererUserData)
 		return;
@@ -1411,6 +1460,8 @@ void EvtHydraHookD3D12PostResizeBuffers(
 	OverlayHostContext& ctx = *pCtx;
 
 	ImGuiScope imguiDevice(ctx);
+	if (ctx.presentingChain.load() != pSwapChain)
+		return;
 	if (!ctx.d3d12.overlayReleasedForResize)
 		return;
 	ctx.d3d12.overlayReleasedForResize = false;
@@ -1497,7 +1548,7 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 		ctx.deferredButtons.fetch_or(ctx.forwardedButtons.exchange(0));
 		ImGuiScope scope(ctx, std::chrono::milliseconds(0));
 		if (scope.owns_lock())
-			scope.ClearDeferredButtons();
+			scope.ClearDeferredInput();
 		return 0;
 	}
 
@@ -1539,6 +1590,8 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 	ImGuiScope scope(ctx, std::chrono::milliseconds(2));
 	if (!scope.owns_lock())
 	{
+		if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+			ctx.deferredKeys.Queue(wParam, lParam);
 		bool down = false;
 		const int button = OverlayButton(msg, wParam, &down);
 		if (button >= 0 && !down)

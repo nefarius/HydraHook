@@ -1059,6 +1059,19 @@ namespace
             Check(!ownership.Accepts(), "retired frame cannot restore input after release", __FILE__, __LINE__);
             ownership.Publish(ownership.Snapshot(), true, true);
             Check(ownership.OwnsInput(), "new frame can reopen panel", __FILE__, __LINE__);
+            DeferredKeyReleases releases;
+            releases.Queue(VK_RETURN, 0x001C0001);
+            releases.Queue(VK_RETURN, 0x011C0001);
+            unsigned delivered = 0;
+            releases.Drain([&](WPARAM key, LPARAM flags) {
+                Check(key == VK_RETURN && (flags & 0x00FF0000) == 0x001C0000,
+                      "deferred key and scan code preserved", __FILE__, __LINE__);
+                delivered |= (flags & (1L << 24)) ? 2u : 1u;
+            });
+            Check(delivered == 3, "main and keypad Enter released independently", __FILE__, __LINE__);
+            releases.Drain([](WPARAM, LPARAM) {
+                Check(false, "deferred key released only once", __FILE__, __LINE__);
+            });
             OverlayKeyOwnership keys;
             Check(!keys.Filter(WM_KEYUP, 'B', 0, true) && !keys.Filter(WM_RBUTTONUP, 0, 0, true),
                   "game releases from before hook installation", __FILE__, __LINE__);

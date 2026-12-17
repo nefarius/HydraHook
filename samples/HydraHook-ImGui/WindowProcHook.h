@@ -47,6 +47,32 @@ inline int OverlayButton(UINT msg, WPARAM wParam, bool* down)
 	}
 }
 
+// Preserve scan codes and distinguish extended keys (e.g. keypad Enter).
+class DeferredKeyReleases
+{
+	std::atomic<uint32_t> releases_[512]{};
+	std::atomic<bool> pending_{};
+
+public:
+	void Queue(WPARAM key, LPARAM flags)
+	{
+		if (key >= 256)
+			return;
+		releases_[key + ((flags & (1L << 24)) ? 256 : 0)].store(static_cast<uint32_t>(flags) | 0xC0000000u);
+		pending_.store(true);
+	}
+
+	template<typename Deliver>
+	void Drain(Deliver deliver)
+	{
+		if (!pending_.exchange(false))
+			return;
+		for (unsigned i = 0; i < 512; ++i)
+			if (auto flags = releases_[i].exchange(0))
+				deliver(i % 256, static_cast<LPARAM>(flags));
+	}
+};
+
 // A window-thread close invalidates decisions from frames already in flight.
 // Keep the epoch and flags together so a stale frame cannot retake input.
 class OverlayInputState
