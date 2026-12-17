@@ -13,13 +13,6 @@
 
 using namespace audio;
 
-struct StreamBadge
-{
-	uint32_t rate{};
-	uint16_t channels{};
-	uint8_t encoding{};
-	bool exact{};
-};
 static_assert(std::atomic<StreamBadge>::is_always_lock_free);
 
 struct OverlaySceneContext
@@ -27,17 +20,17 @@ struct OverlaySceneContext
 	AudioBufferTracker tracker;
 	Parameters params;
 	AudioRingBuffer<16384> ring;
-	std::atomic<StreamBadge> badge{};
+	StreamSource rendered{};
 	std::atomic<StreamBadge> fallback{};
 	std::atomic<uint32_t> packets{};
 
-	// Only the selected producer touches these fields.
+	// Serialize telemetry and ring writes independently of pinned DSP.
 	std::atomic_flag producing{};
 	StreamSelector selector;
 	std::atomic<uint64_t> manual{}, dspTarget{};
 	std::atomic_flag publishing{};
 	StreamSelector published, display;
-	AudioDsp dsp;
+	PinnedDsp dsp;
 
 	// Render threads only.
 	std::mutex ui;
@@ -113,21 +106,21 @@ namespace
 
 		const Format fmt{ Identify(f.SampleFormat), f.SampleRate, f.Channels, f.BitsPerSample,
 			f.ValidBitsPerSample, f.BlockAlign, true };
-		if (!fmt.Supported(frames) || scene->producing.test_and_set(std::memory_order_acquire))
+		if (!fmt.Supported(frames))
 			return;
 		const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
-		const auto previous = scene->selector.selected;
 		const auto manual = scene->manual.load();
-		if (scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent))
-		{
-			if (previous != f.StreamId)
-				scene->dsp = {};
-			scene->badge.store(Badge(f));
-			auto settings = scene->params.Snapshot();
-			settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId;
-			scene->dsp.Process(scene->ring, fmt, data, frames, silent, settings);
+		const bool meter = !scene->producing.test_and_set(std::memory_order_acquire);
+		const bool selected = meter &&
+			scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent);
+		auto settings = scene->params.Snapshot();
+		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId;
+		if (selected || settings.enabled)
+			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings);
+		if (!meter)
+			return;
+		if (selected)
 			scene->packets.fetch_add(1, std::memory_order_relaxed);
-		}
 		if (!scene->publishing.test_and_set(std::memory_order_acquire))
 		{
 			scene->published = scene->selector;
@@ -138,15 +131,24 @@ namespace
 
 	void Drain(OverlaySceneContext& scene)
 	{
+		bool directChanged = false;
 		std::array<Stereo, 2048> block;
 		const auto now = GetTickCount64();
 		for (int pass = 0; pass < 8; ++pass)
 		{
-			const auto count = scene.ring.Drain(block);
+			StreamSource source;
+			const auto count = scene.ring.Drain(block, &source);
 			if (!count)
 				break;
 			scene.lastDrain = now;
 			auto& history = scene.direct;
+			if (scene.rendered != source)
+			{
+				scene.rendered = source;
+				directChanged = true;
+				history.fill({});
+				scene.lastSignal = 0;
+			}
 			std::move(history.begin() + count, history.end(), history.begin());
 			std::copy_n(block.begin(), count, history.end() - count);
 		}
@@ -172,8 +174,14 @@ namespace
 		}
 		if (now - scene.lastMix > 100)
 			scene.mix.fill({});
+		const bool wasMix = scene.usingMix;
 		scene.usingMix = scene.forceMix || (!scene.manual.load() && scene.lastMix &&
 			now - scene.lastMix < 1000 && (!scene.lastSignal || now - scene.lastSignal >= 500));
+		if (wasMix != scene.usingMix || (!scene.usingMix && directChanged))
+		{
+			scene.spectrum.level.fill(0);
+			scene.spectrum.hold.fill(0);
+		}
 		scene.history = scene.usingMix ? scene.mix : scene.direct;
 	}
 
@@ -387,7 +395,7 @@ void RenderScene(OverlaySceneContext* scene)
 		ImGuiWindowFlags_NoSavedSettings | (scene->interactive ? 0 : ImGuiWindowFlags_NoInputs);
 	if (ImGui::Begin("HydraHook Audio", nullptr, flags))
 	{
-		auto badge = scene->badge.load();
+		auto badge = scene->rendered.badge;
 		if (!badge.rate || GetTickCount64() - scene->lastDrain >= 1000)
 			badge = scene->fallback.load();
 		constexpr const char* names[]{"Unknown", "Float32", "PCM8", "PCM16", "PCM24", "PCM32"};

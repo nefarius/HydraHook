@@ -92,14 +92,14 @@ namespace audio
 
 		template<uint32_t Capacity>
 		void Process(AudioRingBuffer<Capacity>& ring, const Format& fmt, unsigned char* data,
-			uint32_t frames, bool silent, Settings fx) noexcept
+			uint32_t frames, bool silent, Settings fx, StreamSource stream = {}, bool visualize = true) noexcept
 		{
 			if (!fmt.Supported(frames) || (!silent && !data))
 				return;
 			if (!std::isfinite(fx.gain) || fx.gain < 0.f || fx.gain > 4.f)
 				fx.gain = 1.f;
 			const float release = 1.f - 1.f / (std::max)(1.f, 0.12f * fmt.rate);
-			ring.Produce(frames, [&](uint32_t i) -> Stereo
+			auto process = [&](uint32_t i) -> Stereo
 			{
 				if (silent)
 				{
@@ -145,7 +145,41 @@ namespace audio
 				}
 				const float pairs = static_cast<float>((fmt.channels + 1) / 2);
 				return { mix.left / pairs, mix.right / pairs };
-			});
+			};
+			if (visualize)
+				ring.Produce(frames, process, stream);
+			else
+				for (uint32_t i = 0; i < frames; ++i)
+					process(i);
+		}
+	};
+
+	// Only the telemetry owner may publish samples. A busy meter never
+	// prevents the pinned stream from processing its own host buffer.
+	struct PinnedDsp
+	{
+		std::atomic_flag processing{};
+		StreamSource owner{};
+		AudioDsp pinned;
+
+		template<uint32_t Capacity>
+		void Process(AudioRingBuffer<Capacity>& ring, bool visualize, StreamSource source,
+			const Format& fmt, unsigned char* data, uint32_t frames, bool silent, Settings fx) noexcept
+		{
+			// A target change may overlap the previous callback. Use packet-local
+			// state in that case so neither callback waits or shares an envelope.
+			if (!fx.enabled || processing.test_and_set(std::memory_order_acquire))
+			{
+				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
+				return;
+			}
+			if (owner != source)
+			{
+				owner = source;
+				pinned = {};
+			}
+			pinned.Process(ring, fmt, data, frames, silent, fx, source, visualize);
+			processing.clear(std::memory_order_release);
 		}
 	};
 
