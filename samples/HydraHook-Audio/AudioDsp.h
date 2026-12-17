@@ -79,6 +79,15 @@ namespace audio
 	{
 		std::atomic<bool> enabled{}, mute{}, limiter{}, night{};
 		std::atomic<float> gain{1.f};
+		std::atomic<uint64_t> generation{};
+
+		// The UI is the sole writer. Invalidate the previous envelope even
+		// when no audio packet arrives between bypass and re-enable.
+		void Bypass() noexcept
+		{
+			enabled.store(false);
+			++generation;
+		}
 
 		Settings Snapshot() const noexcept
 		{
@@ -92,14 +101,14 @@ namespace audio
 
 		template<uint32_t Capacity>
 		void Process(AudioRingBuffer<Capacity>& ring, const Format& fmt, unsigned char* data,
-			uint32_t frames, bool silent, Settings fx) noexcept
+			uint32_t frames, bool silent, Settings fx, StreamSource stream = {}, bool visualize = true) noexcept
 		{
 			if (!fmt.Supported(frames) || (!silent && !data))
 				return;
 			if (!std::isfinite(fx.gain) || fx.gain < 0.f || fx.gain > 4.f)
 				fx.gain = 1.f;
 			const float release = 1.f - 1.f / (std::max)(1.f, 0.12f * fmt.rate);
-			ring.Produce(frames, [&](uint32_t i) -> Stereo
+			auto process = [&](uint32_t i) -> Stereo
 			{
 				if (silent)
 				{
@@ -145,7 +154,53 @@ namespace audio
 				}
 				const float pairs = static_cast<float>((fmt.channels + 1) / 2);
 				return { mix.left / pairs, mix.right / pairs };
-			});
+			};
+			if (visualize)
+				ring.Produce(frames, process, stream);
+			else
+				for (uint32_t i = 0; i < frames; ++i)
+					process(i);
+		}
+	};
+
+	// Only the telemetry owner may publish samples. A busy meter never
+	// prevents the pinned stream from processing its own host buffer.
+	struct PinnedDsp
+	{
+		// Publish generation and ownership together. A delayed packet cannot
+		// claim an idle compressor after a newer pin has established its state.
+		static constexpr uint64_t Busy = uint64_t{1} << 63;
+		std::atomic<uint64_t> state{};
+		StreamSource owner{};
+		uint64_t ownerGeneration{};
+		AudioDsp pinned;
+
+		bool TryAcquire(uint64_t generation) noexcept
+		{
+			auto observed = state.load(std::memory_order_relaxed);
+			return observed <= generation && generation < Busy &&
+				state.compare_exchange_strong(observed, generation | Busy, std::memory_order_acquire);
+		}
+
+		template<uint32_t Capacity>
+		void Process(AudioRingBuffer<Capacity>& ring, bool visualize, StreamSource source,
+			const Format& fmt, unsigned char* data, uint32_t frames, bool silent, Settings fx, uint64_t generation = 0) noexcept
+		{
+			// A target change may overlap the previous callback. Use packet-local
+			// state in that case so neither callback waits or shares an envelope.
+			if (!fx.enabled || !TryAcquire(generation))
+			{
+				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
+				return;
+			}
+			if (owner != source || ownerGeneration != generation)
+			{
+				ownerGeneration = generation;
+				owner = source;
+				pinned = {};
+			}
+			pinned.Process(ring, fmt, data, frames, silent, fx, source, visualize);
+			state.store(generation, std::memory_order_release);
 		}
 	};
 

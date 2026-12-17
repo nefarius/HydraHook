@@ -12,6 +12,22 @@ namespace audio
 		float left{}, right{};
 	};
 
+	struct StreamBadge
+	{
+		uint32_t rate{};
+		uint16_t channels{};
+		uint8_t encoding{};
+		bool exact{};
+		bool operator==(const StreamBadge&) const = default;
+	};
+
+	struct StreamSource
+	{
+		uint64_t id{};
+		StreamBadge badge{};
+		bool operator==(const StreamSource&) const = default;
+	};
+
 	// Monotonic unsigned indices wrap naturally. Publish a whole packet
 	// at once; never overwrite unread frames if Present falls behind.
 	template<uint32_t Capacity>
@@ -20,11 +36,12 @@ namespace audio
 		static_assert(Capacity && !(Capacity & (Capacity - 1)));
 		static_assert(std::atomic<uint32_t>::is_always_lock_free);
 		std::array<Stereo, Capacity> frames_{};
+		std::array<StreamSource, Capacity> sources_{};
 		std::atomic<uint32_t> read_{}, write_{}, dropped_{};
 
 	public:
 		template<class Source>
-		void Produce(uint32_t count, Source source) noexcept
+		void Produce(uint32_t count, Source source, StreamSource stream = {}) noexcept
 		{
 			const auto start = write_.load(std::memory_order_relaxed);
 			const auto free = Capacity - (start - read_.load(std::memory_order_acquire));
@@ -34,20 +51,37 @@ namespace audio
 			{
 				const Stereo frame = source(i);
 				if (i < accepted)
-					frames_[(start + i) & (Capacity - 1)] = frame;
+				{
+					const auto index = (start + i) & (Capacity - 1);
+					frames_[index] = frame;
+					sources_[index] = stream;
+				}
 			}
 			write_.store(start + accepted, std::memory_order_release);
 			if (count > accepted)
 				dropped_.fetch_add(count - accepted, std::memory_order_relaxed);
 		}
 
-		uint32_t Drain(std::span<Stereo> output) noexcept
+		uint32_t Drain(std::span<Stereo> output, StreamSource* stream = nullptr) noexcept
 		{
 			const auto start = read_.load(std::memory_order_relaxed);
 			const auto available = write_.load(std::memory_order_acquire) - start;
-			const auto count = available < output.size() ? available : static_cast<uint32_t>(output.size());
+			auto count = available < output.size() ? available : static_cast<uint32_t>(output.size());
+			if (!count)
+				return 0;
+			const auto first = sources_[start & (Capacity - 1)];
+			if (stream)
+				*stream = first;
 			for (uint32_t i = 0; i < count; ++i)
-				output[i] = frames_[(start + i) & (Capacity - 1)];
+			{
+				const auto index = (start + i) & (Capacity - 1);
+				if (sources_[index] != first)
+				{
+					count = i;
+					break;
+				}
+				output[i] = frames_[index];
+			}
 			read_.store(start + count, std::memory_order_release);
 			return count;
 		}

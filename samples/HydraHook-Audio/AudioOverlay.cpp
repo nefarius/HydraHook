@@ -6,18 +6,13 @@
 #include <HydraHook/Engine/HydraHookCoreAudio.h>
 #include "AudioBufferTracker.h"
 #include "SpectrumAnalyzer.h"
+#include "StreamSelector.h"
+#include <cstdio>
 #include <mutex>
 #include <new>
 
 using namespace audio;
 
-struct StreamBadge
-{
-	uint32_t rate{};
-	uint16_t channels{};
-	uint8_t encoding{};
-	bool exact{};
-};
 static_assert(std::atomic<StreamBadge>::is_always_lock_free);
 
 struct OverlaySceneContext
@@ -25,14 +20,17 @@ struct OverlaySceneContext
 	AudioBufferTracker tracker;
 	Parameters params;
 	AudioRingBuffer<16384> ring;
-	std::atomic<StreamBadge> badge{};
+	StreamSource rendered{};
 	std::atomic<StreamBadge> fallback{};
 	std::atomic<uint32_t> packets{};
 
-	// Only the selected producer touches these fields.
+	// Serialize telemetry and ring writes independently of pinned DSP.
 	std::atomic_flag producing{};
-	uint64_t selected{}, lastPacket{};
-	AudioDsp dsp;
+	StreamSelector selector;
+	std::atomic<uint64_t> manual{}, dspTarget{};
+	std::atomic_flag publishing{};
+	StreamSelector published, display;
+	PinnedDsp dsp;
 
 	// Render threads only.
 	std::mutex ui;
@@ -103,21 +101,31 @@ namespace
 
 		const Format fmt{ Identify(f.SampleFormat), f.SampleRate, f.Channels, f.BitsPerSample,
 			f.ValidBitsPerSample, f.BlockAlign, true };
-		if (!fmt.Supported(frames) || scene->producing.test_and_set(std::memory_order_acquire))
+		if (!fmt.Supported(frames))
 			return;
-		// Follow the first supported stream until it goes idle for one second.
-		// A competing callback never waits and cannot write to the ring or DSP.
-		const auto now = GetTickCount64();
-		if (scene->selected == f.StreamId || !scene->selected || now - scene->lastPacket >= 1000)
-		{
-			if (scene->selected != f.StreamId)
-				scene->dsp = {};
-			scene->selected = f.StreamId;
-			scene->lastPacket = now;
-			scene->badge.store(Badge(f));
-			scene->dsp.Process(scene->ring, fmt, data, frames,
-				(flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0, scene->params.Snapshot());
+		const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+		// Bracket authorization with the selection generation. A rapid
+		// A -> B -> A switch can restore both IDs while changing the pin.
+		const auto generation = scene->params.generation.load();
+		// Read the pin after claiming telemetry so a delayed producer cannot
+		// publish an older selection after its successor has published.
+		const bool meter = !scene->producing.test_and_set(std::memory_order_acquire);
+		const auto manual = scene->manual.load();
+		const bool selected = meter &&
+			scene->selector.Observe(f.StreamId, GetTickCount64(), manual, fmt, data, frames, silent);
+		auto settings = scene->params.Snapshot();
+		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId &&
+			generation == scene->params.generation.load();
+		if (selected || settings.enabled)
+			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings, generation);
+		if (!meter)
+			return;
+		if (selected)
 			scene->packets.fetch_add(1, std::memory_order_relaxed);
+		if (!scene->publishing.test_and_set(std::memory_order_acquire))
+		{
+			scene->published = scene->selector;
+			scene->publishing.clear(std::memory_order_release);
 		}
 		scene->producing.clear(std::memory_order_release);
 	}
@@ -128,11 +136,19 @@ namespace
 		const auto now = GetTickCount64();
 		for (int pass = 0; pass < 8; ++pass)
 		{
-			const auto count = scene.ring.Drain(block);
+			StreamSource source;
+			const auto count = scene.ring.Drain(block, &source);
 			if (!count)
 				break;
 			scene.lastDrain = now;
 			auto& history = scene.history;
+			if (scene.rendered != source)
+			{
+				scene.rendered = source;
+				history.fill({});
+				scene.spectrum.level.fill(0);
+				scene.spectrum.hold.fill(0);
+			}
 			std::move(history.begin() + count, history.end(), history.begin());
 			std::copy_n(block.begin(), count, history.end() - count);
 		}
@@ -208,6 +224,36 @@ namespace
 
 	void Controls(OverlaySceneContext& scene)
 	{
+		if (!scene.publishing.test_and_set(std::memory_order_acquire))
+		{
+			scene.display = scene.published;
+			scene.publishing.clear(std::memory_order_release);
+		}
+		const auto now = GetTickCount64();
+		const auto manual = scene.manual.load();
+		auto select = [&](uint64_t id) {
+			scene.dspTarget.store(0);
+			scene.manual.store(id);
+			scene.params.Bypass();
+		};
+		char label[96];
+		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);
+		if (ImGui::BeginCombo("Stream", label))
+		{
+			if (ImGui::Selectable("Auto (follow signal)", !manual))
+				select(0);
+			for (const auto& stream : scene.display.streams)
+			{
+				if (!stream.id || now - stream.lastPacket >= 1000)
+					continue;
+				std::snprintf(label, sizeof(label), "#%llu RMS %.1f Peak %.1f dBFS###%llu",
+					stream.id, Db(stream.meter.rms), Db(stream.meter.peak), stream.id);
+				if (ImGui::Selectable(label, manual == stream.id))
+					select(stream.id);
+				ImGui::TextDisabled("%u packets, %u flagged silent", stream.packets, stream.silentPackets);
+			}
+			ImGui::EndCombo();
+		}
 		ImGui::SetNextItemWidth(100);
 		ImGui::Combo("FFT", &scene.resolution, "512\0" "1024\0" "2048\0");
 		ImGui::SameLine();
@@ -216,7 +262,18 @@ namespace
 		ImGui::Checkbox("Waveform", &scene.waveform);
 		if (ImGui::CollapsingHeader("In-place DSP"))
 		{
-			Check("Enable", scene.params.enabled);
+			if (!scene.manual.load())
+				ImGui::TextDisabled("Select a stream to enable DSP");
+			ImGui::BeginDisabled(!scene.manual.load());
+			bool enabled = scene.params.enabled.load();
+			if (ImGui::Checkbox("Enable", &enabled))
+			{
+				scene.dspTarget.store(enabled ? scene.manual.load() : 0);
+				if (enabled)
+					scene.params.enabled.store(true);
+				else
+					scene.params.Bypass();
+			}
 			ImGui::SameLine();
 			Check("Mute", scene.params.mute);
 			if (ImGui::SliderFloat("Gain", &scene.gainDb, -36, 12, "%.1f dB", ImGuiSliderFlags_AlwaysClamp))
@@ -224,6 +281,7 @@ namespace
 			Check("Limiter", scene.params.limiter);
 			ImGui::SameLine();
 			Check("Night Mode", scene.params.night);
+			ImGui::EndDisabled();
 		}
 		ImGui::TextDisabled("%u packets   %u visualization frames dropped", scene.packets.load(), scene.ring.Dropped());
 	}
@@ -296,7 +354,7 @@ void RenderScene(OverlaySceneContext* scene)
 		ImGuiWindowFlags_NoSavedSettings | (scene->interactive ? 0 : ImGuiWindowFlags_NoInputs);
 	if (ImGui::Begin("HydraHook Audio", nullptr, flags))
 	{
-		auto badge = scene->badge.load();
+		auto badge = scene->rendered.badge;
 		if (!badge.rate || GetTickCount64() - scene->lastDrain >= 1000)
 			badge = scene->fallback.load();
 		constexpr const char* names[]{"Unknown", "Float32", "PCM8", "PCM16", "PCM24", "PCM32"};
@@ -305,6 +363,11 @@ void RenderScene(OverlaySceneContext* scene)
 				names[badge.encoding], badge.exact ? "Exact" : "Mix fallback (no PCM)");
 		else
 			ImGui::TextDisabled("Waiting for a supported WASAPI stream");
+		if (badge.exact)
+			ImGui::TextDisabled("Metering #%llu", scene->rendered.id);
+		const auto target = scene->manual.load();
+		if (target && (!badge.exact || target != scene->rendered.id))
+			ImGui::TextDisabled("Waiting for stream #%llu", target);
 		Spectrum(*scene, badge.rate ? badge.rate : 48000);
 		MeterRow("L", Meter::Measure(scene->history, &Stereo::left));
 		MeterRow("R", Meter::Measure(scene->history, &Stereo::right));

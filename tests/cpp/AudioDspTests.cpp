@@ -1,4 +1,5 @@
 #include "AudioBufferTracker.h"
+#include "StreamSelector.h"
 #include "SpectrumAnalyzer.h"
 #include <stdexcept>
 
@@ -10,6 +11,118 @@ namespace
 	{
 		if (!condition)
 			throw std::runtime_error(message);
+	}
+
+	void Selection()
+	{
+		StreamSelector selector;
+		const Format fmt{Encoding::Float32, 48000, 2, 32, 32, 8, true};
+		float data[]{0.f, 0.f};
+		auto packet = [&](uint64_t id, uint64_t time, uint64_t manual = 0, bool silent = false) {
+			return selector.Observe(id, time, manual, fmt, silent ? nullptr :
+				reinterpret_cast<unsigned char*>(data), 1, silent);
+		};
+		Require(packet(1, 0), "initial zero stream");
+		data[1] = .5f;
+		Require(packet(2, 1), "audible second stream wins");
+		Require(!packet(1, 100), "short pause retains stream");
+		Require(packet(2, 490, 0, true), "silent flag ignores stale samples");
+		Require(packet(1, 501), "silent keepalive must not renew lease");
+		Require(!packet(1, 502, 2) && packet(2, 503, 2, true), "manual pin overrides activity");
+		Require(packet(1, 1100), "auto resumes after manual selection");
+
+		// The UI still shows 1 after its slot has been recycled.
+		selector = {};
+		packet(1, 0);
+		for (uint64_t id = 2; id <= 17; ++id)
+			packet(id, 1100 + id);
+		Require(!packet(18, 1120), "Unpinned stream displaced an active meter");
+		Require(packet(1, 1121, 1) && selector.selected == 1, "Full table rejected the returning pin");
+		Require(!packet(2, 1122, 1) && packet(1, 1123, 1), "Returning pin lost its meter");
+		Require(selector.streams[0].id == 1 && selector.streams[0].packets == 2,
+			"Pin did not replace the oldest meter or lost its stats");
+	}
+
+	void PinnedPackets()
+	{
+		AudioRingBuffer<4> ring;
+		PinnedDsp dsp;
+		Settings gain{true, false, false, false, .25f};
+		Format fmt{Encoding::Float32, 48000, 1, 32, 32, 4, true};
+		StreamSource first{1, {48000, 1, 1, true}}, second{2, {44100, 1, 1, true}};
+		float sample = 1.f;
+		auto* data = reinterpret_cast<unsigned char*>(&sample);
+		std::array<Stereo, 4> block{};
+		dsp.Process(ring, false, first, fmt, data, 1, false, gain);
+		Require(sample == .25f && !ring.Drain(block), "Meter contention bypassed gain or wrote to ring");
+		Require(dsp.TryAcquire(0), "Cannot acquire idle DSP");
+		dsp.Process(ring, false, first, fmt, data, 1, false, gain);
+		Require(sample == .0625f && !ring.Drain(block), "Overlapping target lost gain");
+		dsp.state.store(0);
+		dsp.Process(ring, true, first, fmt, data, 1, false, {});
+		fmt.rate = 44100;
+		sample = .5f;
+		dsp.Process(ring, true, second, fmt, data, 1, false, {});
+		StreamSource source;
+		Require(ring.Drain(block, &source) == 1 && source == first && block[0].left == .0625f,
+			"Queued audio crossed a stream boundary");
+		Require(ring.Drain(block, &source) == 1 && source == second && block[0].left == .5f,
+			"Wrong format after handoff");
+
+		const Settings night{true, false, false, true, 1.f};
+		fmt.rate = 48000;
+		sample = 1.f;
+		dsp.Process(ring, false, first, fmt, data, 1, false, night);
+		fmt.rate = 44100;
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night);
+		Require(std::abs(sample - .2f) < .0001f, "Night Mode retained the previous stream envelope");
+
+		sample = 1.f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 1);
+		fmt.rate = 48000;
+		dsp.Process(ring, false, first, fmt, data, 1, false, {}, 2);
+		fmt.rate = 44100;
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 3);
+		Require(std::abs(sample - .2f) < .0001f, "Reselecting a stream reused stale compression");
+
+		sample = 1.f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 3);
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
+		Require(std::abs(sample - .2f) < .0001f, "Generation alone must reset compression");
+
+		// A paused after authorization. B has already established its envelope
+		// without the telemetry guard when A resumes and publishes its packet.
+		sample = 1.f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
+		fmt.rate = 48000;
+		sample = .1f;
+		Require(!dsp.TryAcquire(3), "Late packet could claim the successor compressor");
+		Require(dsp.TryAcquire(4), "Late packet blocked the successor");
+		dsp.state.store(4);
+		dsp.Process(ring, true, first, fmt, data, 1, false, night, 3);
+		Require(ring.Drain(block, &source) == 1 && source == first && std::abs(sample - .2f) < .0001f &&
+			std::abs(block[0].left - .2f) < .0001f,
+			"Late packet lost its own DSP or telemetry");
+		fmt.rate = 44100;
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
+		Require(std::abs(sample - .0875f) < .0001f, "Late packet displaced the current compressor");
+
+		PinnedDsp samePin;
+		Parameters params;
+		params.night = true;
+		params.enabled = true;
+		sample = 1.f;
+		samePin.Process(ring, false, second, fmt, data, 1, false, params.Snapshot(), params.generation.load());
+		params.Bypass();
+		Require(!params.Snapshot().enabled, "Bypass left DSP active");
+		params.enabled = true;
+		sample = .1f;
+		samePin.Process(ring, false, second, fmt, data, 1, false, params.Snapshot(), params.generation.load());
+		Require(std::abs(sample - .2f) < .0001f, "Re-enabling DSP reused a pre-bypass peak");
 	}
 
 	void Tracker()
@@ -168,6 +281,8 @@ namespace
 
 void RunAudioDspTests()
 {
+	Selection();
+	PinnedPackets();
 	Tracker();
 	Ring();
 	Codecs();
