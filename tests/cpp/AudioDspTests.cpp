@@ -57,6 +57,15 @@ namespace
 			"Queued audio crossed a stream boundary");
 		Require(ring.Drain(block, &source) == 1 && source == second && block[0].left == .5f,
 			"Wrong format after handoff");
+
+		const Settings night{true, false, false, true, 1.f};
+		fmt.rate = 48000;
+		sample = 1.f;
+		dsp.Process(ring, false, first, fmt, data, 1, false, night);
+		fmt.rate = 44100;
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night);
+		Require(std::abs(sample - .2f) < .0001f, "Night Mode retained the previous stream envelope");
 	}
 
 	void Tracker()
