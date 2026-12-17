@@ -75,6 +75,12 @@ namespace
 		sample = .1f;
 		dsp.Process(ring, false, second, fmt, data, 1, false, night, 3);
 		Require(std::abs(sample - .2f) < .0001f, "Reselecting a stream reused stale compression");
+
+		sample = 1.f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 3);
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
+		Require(std::abs(sample - .2f) < .0001f, "Generation alone must reset compression");
 	}
 
 	void Tracker()
