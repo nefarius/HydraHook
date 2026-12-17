@@ -30,39 +30,29 @@ SOFTWARE.
 
 #pragma once
 
+#include <Game/ArcFormat.h>
 #include <mmdeviceapi.h>
-#include <Audioclient.h>
-#include <vector>
+#include <wrl/client.h>
 
 namespace CoreAudioHooking
 {
-    enum AudioRenderClientVTbl : short
-    {
-        // IUnknown
-        QueryInterface = 0,
-        AddRef = 1,
-        Release = 2,
-
-        // IAudioRenderClient
-        GetBuffer = 3,
-        ReleaseBuffer = 4
-    };
-
     class AudioRenderClientHook
     {
-        IMMDeviceEnumerator *enumerator{};
-        IMMDevice *device{};
-        IAudioClient *client{};
-        WAVEFORMATEX *pwfx{};
-        IAudioRenderClient *arc{};
-        bool comInitialized_{};
+        // Construct first and destroy last, including on partial construction.
+        struct Apartment
+        {
+            HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+        } apartment;
+        Microsoft::WRL::ComPtr<IAudioClient> client;
+        Microsoft::WRL::ComPtr<IAudioRenderClient> render;
 
     public:
         AudioRenderClientHook();
-        ~AudioRenderClientHook();
+        AudioRenderClientHook(const AudioRenderClientHook&) = delete;
+        AudioRenderClientHook& operator=(const AudioRenderClientHook&) = delete;
 
-        static const int VTableElements = 5;
-
-        std::vector<size_t> vtable() const;
+        HYDRAHOOK_ARC_FORMAT mix{};
+        size_t initialize{}, getService{}, initializeShared{}, getBuffer{}, releaseBuffer{};
     };
-};
+}

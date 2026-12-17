@@ -49,6 +49,12 @@ struct OverlayFrameState
 // function-local statics.
 struct OverlaySceneContext;
 
+// Resolve the scene from a callback's custom context, or nullptr if no context is available.
+OverlaySceneContext* OverlaySceneFromContext(void* context) noexcept;
+// Extend the host defaults before engine creation, then register scene-specific callbacks after construction.
+void OnOverlayConfigureEngine(HYDRAHOOK_ENGINE_CONFIG& cfg);
+void OnOverlayEngineHooked(OverlaySceneContext* scene, PHYDRAHOOK_ENGINE engine);
+
 // Size in bytes of the scene's context. Its alignment must not exceed alignof(std::max_align_t).
 size_t OverlaySceneContextSize();
 // Placement-constructs the context in zeroed memory of OverlaySceneContextSize() bytes.

@@ -371,6 +371,11 @@ static void DrawToBackBuffer(IDXGISwapChain* chain, Device* device, Context* con
 			view->Release();
 }
 
+OverlaySceneContext* OverlaySceneFromContext(void* context) noexcept
+{
+	return context ? static_cast<OverlayHostContext*>(context)->scene : nullptr;
+}
+
 HYDRAHOOK_DEFINE_DLLMAIN(
 	cfg.Direct3D.HookDirect3D9 = TRUE;
 	cfg.Direct3D.HookDirect3D10 = TRUE;
@@ -380,6 +385,7 @@ HYDRAHOOK_DEFINE_DLLMAIN(
 	cfg.EvtHydraHookGamePostUnhook = EvtHydraHookGameUnhooked;
 	cfg.EvtHydraHookGamePreExit = EvtHydraHookGamePreExit;
 	cfg.CrashHandler.IsEnabled = TRUE;
+	OnOverlayConfigureEngine(cfg);
 )
 
 /**
@@ -419,6 +425,7 @@ void EvtHydraHookGameHooked(
 	ctx->engine = EngineHandle;
 	ctx->scene = reinterpret_cast<OverlaySceneContext*>(static_cast<uint8_t*>(memory) + hostSize);
 	OverlaySceneConstruct(ctx->scene);
+	OnOverlayEngineHooked(ctx->scene, EngineHandle);
 
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();

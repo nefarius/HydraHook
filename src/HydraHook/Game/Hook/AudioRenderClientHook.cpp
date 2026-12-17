@@ -26,15 +26,17 @@ SOFTWARE.
 #include "AudioRenderClientHook.h"
 #include "Exceptions.hpp"
 
-#include <wrl/client.h>
+#include <Utils/SrwLock.h>
+#include <array>
+#include <memory>
 
 using namespace HydraHook::Core::Exceptions;
 using Microsoft::WRL::ComPtr;
 
 CoreAudioHooking::AudioRenderClientHook::AudioRenderClientHook()
 {
-	const HRESULT coInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	comInitialized_ = (coInit == S_OK || coInit == S_FALSE);
+	if (FAILED(apartment.result) && apartment.result != RPC_E_CHANGED_MODE)
+		throw ARCException("CoInitializeEx failed", apartment.result);
 
 	ComPtr<IMMDeviceEnumerator> enumeratorPtr;
 	HRESULT hr = CoCreateInstance(
@@ -56,29 +58,31 @@ CoreAudioHooking::AudioRenderClientHook::AudioRenderClientHook()
 		throw ARCException("Failed to get default audio endpoint", hr);
 	}
 
-	ComPtr<IAudioClient> clientPtr;
 	hr = devicePtr->Activate(
 		__uuidof(IAudioClient),
 		CLSCTX_ALL,
 		nullptr,
-		reinterpret_cast<void**>(clientPtr.GetAddressOf())
+		reinterpret_cast<void**>(client.GetAddressOf())
 	);
 	if (FAILED(hr))
 	{
 		throw ARCException("Failed to activate IAudioClient instance", hr);
 	}
 
-	hr = clientPtr->GetMixFormat(&pwfx);
+	WAVEFORMATEX* pwfx = nullptr;
+	hr = client->GetMixFormat(&pwfx);
+	const std::unique_ptr<WAVEFORMATEX, decltype(&CoTaskMemFree)> format(pwfx, CoTaskMemFree);
 	if (FAILED(hr) || !pwfx)
 	{
 		throw ARCException("Failed to query the mix format", FAILED(hr) ? hr : E_POINTER);
 	}
 
+	ParseArcFormat(pwfx, mix);
 	auto initializeAt = [&](DWORD sampleRate) -> HRESULT
 	{
 		pwfx->nSamplesPerSec = sampleRate;
 		pwfx->nAvgBytesPerSec = sampleRate * pwfx->nBlockAlign;
-		return clientPtr->Initialize(
+		return client->Initialize(
 			AUDCLNT_SHAREMODE_SHARED,
 			0,
 			10 * 1000 * 1000,
@@ -88,14 +92,7 @@ CoreAudioHooking::AudioRenderClientHook::AudioRenderClientHook()
 		);
 	};
 
-	hr = clientPtr->Initialize(
-		AUDCLNT_SHAREMODE_SHARED,
-		0,
-		10 * 1000 * 1000,
-		0,
-		pwfx,
-		nullptr
-	);
+	hr = initializeAt(pwfx->nSamplesPerSec);
 	if (hr != S_OK)
 	{
 		hr = initializeAt(48000);
@@ -107,39 +104,169 @@ CoreAudioHooking::AudioRenderClientHook::AudioRenderClientHook()
 		throw ARCException("Failed to initialize IAudioClient instance", hr);
 	}
 
-	ComPtr<IAudioRenderClient> arcPtr;
-	hr = clientPtr->GetService(
+	hr = client->GetService(
 		__uuidof(IAudioRenderClient),
-		reinterpret_cast<void**>(arcPtr.GetAddressOf())
+		reinterpret_cast<void**>(render.GetAddressOf())
 	);
 	if (FAILED(hr))
 	{
 		throw ARCException("Failed to request IAudioRenderClient service", hr);
 	}
 
-	enumerator = enumeratorPtr.Detach();
-	device = devicePtr.Detach();
-	client = clientPtr.Detach();
-	arc = arcPtr.Detach();
+	const auto audio = *reinterpret_cast<size_t**>(client.Get());
+	initialize = audio[3];
+	getService = audio[14];
+	const auto arc = *reinterpret_cast<size_t**>(render.Get());
+	getBuffer = arc[3];
+	releaseBuffer = arc[4];
+	ComPtr<IAudioClient3> client3;
+	hr = client.As(&client3);
+	if (SUCCEEDED(hr))
+		initializeShared = (*reinterpret_cast<size_t**>(client3.Get()))[20];
+	else if (hr != E_NOINTERFACE)
+		throw ARCException("Failed to query IAudioClient3", hr);
 }
 
-CoreAudioHooking::AudioRenderClientHook::~AudioRenderClientHook()
+bool ParseArcFormat(const WAVEFORMATEX* wave, HYDRAHOOK_ARC_FORMAT& format) noexcept
 {
-	if (arc)
-		arc->Release();
-	if (client)
-		client->Release();
-	if (device)
-		device->Release();
-	if (enumerator)
-		enumerator->Release();
-	if (pwfx)
-		CoTaskMemFree(pwfx);
-	if (comInitialized_)
-		CoUninitialize();
+	format = {};
+	format.Size = sizeof(format);
+	if (!wave || !wave->nChannels || !wave->nSamplesPerSec || !wave->wBitsPerSample ||
+	    wave->wBitsPerSample % 8 || wave->nBlockAlign != wave->nChannels * (wave->wBitsPerSample / 8))
+		return false;
+
+	WORD tag = wave->wFormatTag;
+	WORD valid = wave->wBitsPerSample;
+	DWORD mask = 0;
+	if (tag == WAVE_FORMAT_EXTENSIBLE)
+	{
+		if (wave->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
+			return false;
+		const auto ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wave);
+		// KSDATAFORMAT_SUBTYPE_* use the standard wave tag GUID namespace.
+		constexpr GUID pcm{WAVE_FORMAT_PCM, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+		constexpr GUID ieee{WAVE_FORMAT_IEEE_FLOAT, 0, 0x10, {0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}};
+		if (ext->SubFormat == pcm)
+			tag = WAVE_FORMAT_PCM;
+		else if (ext->SubFormat == ieee)
+			tag = WAVE_FORMAT_IEEE_FLOAT;
+		else
+			return false;
+		valid = ext->Samples.wValidBitsPerSample;
+		if (!valid || valid > wave->wBitsPerSample)
+			return false;
+		mask = ext->dwChannelMask;
+	}
+	if (tag == WAVE_FORMAT_IEEE_FLOAT && wave->wBitsPerSample == 32 && valid == 32)
+		format.SampleFormat = HydraHookArcFloat32;
+	else if (tag == WAVE_FORMAT_PCM)
+	{
+		switch (wave->wBitsPerSample)
+		{
+		case 8: format.SampleFormat = HydraHookArcPcm8; break;
+		case 16: format.SampleFormat = HydraHookArcPcm16; break;
+		case 24: format.SampleFormat = HydraHookArcPcm24; break;
+		case 32: format.SampleFormat = HydraHookArcPcm32; break;
+		default: return false;
+		}
+	}
+	else
+		return false;
+
+	format.SampleRate = wave->nSamplesPerSec;
+	format.Channels = wave->nChannels;
+	format.BitsPerSample = wave->wBitsPerSample;
+	format.ValidBitsPerSample = valid;
+	format.BlockAlign = wave->nBlockAlign;
+	format.ChannelMask = mask;
+	return true;
 }
 
-std::vector<size_t> CoreAudioHooking::AudioRenderClientHook::vtable() const
+namespace
 {
-	return std::vector<size_t>(*reinterpret_cast<size_t**>(arc), *reinterpret_cast<size_t**>(arc) + VTableElements);
+	// Never retain COM references. Eviction costs precision, not correctness:
+	// every successful initialization and render service replaces its old key,
+	// even when the new format is unknown.
+	template<class Client>
+	struct FormatMap
+	{
+		struct Entry
+		{
+			Client* key{};
+			HYDRAHOOK_ARC_FORMAT value{};
+		};
+		std::array<Entry, 128> entries{};
+		size_t next{};
+
+		HYDRAHOOK_ARC_FORMAT* find(Client* key) noexcept
+		{
+			for (auto& entry : entries)
+				if (entry.key == key)
+					return &entry.value;
+			return nullptr;
+		}
+
+		void set(Client* key, const HYDRAHOOK_ARC_FORMAT& value) noexcept
+		{
+			if (auto* existing = find(key))
+				*existing = value;
+			else
+				entries[next++ % entries.size()] = {key, value};
+		}
+	};
+
+	SRWLOCK formatLock = SRWLOCK_INIT;
+	FormatMap<IUnknown> clients;
+	FormatMap<IAudioRenderClient> services;
+	HYDRAHOOK_ARC_FORMAT defaultMix{};
+	UINT64 generation = 0;
+}
+
+void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix) noexcept
+{
+	SrwExclusiveLock lock(&formatLock);
+	clients = {};
+	services = {};
+	defaultMix = mix;
+}
+
+void CoreAudioHooking::RecordInitialization(IUnknown* client, const WAVEFORMATEX* wave,
+                                           AUDCLNT_SHAREMODE mode, DWORD flags) noexcept
+{
+	HYDRAHOOK_ARC_FORMAT format{};
+	const bool supported = ParseArcFormat(wave, format);
+	format.IsExact = supported;
+	format.ShareMode = mode;
+	format.StreamFlags = flags;
+	SrwExclusiveLock lock(&formatLock);
+	if (!client)
+	{
+		// Cannot identify which previous allocation this stream could alias.
+		clients = {};
+		return;
+	}
+	format.StreamId = ++generation;
+	clients.set(client, format);
+}
+
+void CoreAudioHooking::RecordService(IUnknown* client, IAudioRenderClient* render) noexcept
+{
+	SrwExclusiveLock lock(&formatLock);
+	const auto* format = client ? clients.find(client) : nullptr;
+	services.set(render, format ? *format : HYDRAHOOK_ARC_FORMAT{});
+}
+
+bool CoreAudioHooking::LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FORMAT& format) noexcept
+{
+	SrwTrySharedLock lock(&formatLock);
+	if (!lock)
+		return false;
+	const auto* stream = render ? services.find(render) : nullptr;
+	if (stream && stream->IsExact)
+		format = *stream;
+	else if (defaultMix.SampleFormat != HydraHookArcUnknown)
+		format = defaultMix;
+	else
+		return false;
+	return true;
 }

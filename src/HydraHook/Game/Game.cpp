@@ -234,6 +234,67 @@ static std::atomic<HMODULE> g_freeLibraryHost{nullptr};
 //
 static PHYDRAHOOK_ENGINE engine = nullptr;
 
+#ifndef HYDRAHOOK_NO_COREAUDIO
+// InitializeSharedAudioStream can be called through a different interface
+// pointer than GetService. Resolve COM identity only during stream setup.
+static Microsoft::WRL::ComPtr<IUnknown> ArcIdentity(IAudioClient* client)
+{
+	Microsoft::WRL::ComPtr<IUnknown> identity;
+	client->QueryInterface(IID_PPV_ARGS(identity.GetAddressOf()));
+	return identity;
+}
+
+// Snapshot both halves and the constructed context together. Never wait for
+// registration or hold the publication lock across user code or WASAPI.
+struct ArcCallbacks
+{
+	HYDRAHOOK_ARC_EVENT_CALLBACKS table{};
+	PVOID context{};
+
+	explicit ArcCallbacks(bool invoke) noexcept
+	{
+		if (!invoke || CoreAudioHooking::probing)
+			return;
+		SrwTrySharedLock lock(&engine->ArcCallbackLock);
+		if (!lock)
+			return;
+		table = engine->EventsARC;
+		context = engine->ArcContext;
+		if (context)
+			engine->ArcContextUsers.fetch_add(1, std::memory_order_relaxed);
+	}
+	~ArcCallbacks()
+	{
+		if (context)
+			engine->ArcContextUsers.fetch_sub(1, std::memory_order_release);
+	}
+	ArcCallbacks(const ArcCallbacks&) = delete;
+	ArcCallbacks& operator=(const ArcCallbacks&) = delete;
+};
+
+template<class Target, class Pre, class Post, class... Args>
+static HRESULT DispatchArcBuffer(Target& target, Pre before, Post after, Args... args)
+{
+	HookActivityTracker::Guard guard;
+	const ArcCallbacks callbacks(guard.invoke);
+	if (auto pre = callbacks.table.*before)
+	{
+		HYDRAHOOK_EVT_PRE_EXTENSION extension;
+		HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&extension, engine, callbacks.context);
+		pre(args..., &extension);
+	}
+	const HRESULT result = target.call_orig(args...);
+	if (auto post = callbacks.table.*after)
+	{
+		HYDRAHOOK_EVT_POST_EXTENSION extension;
+		HYDRAHOOK_EVT_POST_EXTENSION_INIT(&extension, engine, callbacks.context);
+		ArcPostCallbackScope scope(&extension, result);
+		post(args..., &extension);
+	}
+	return result;
+}
+#endif
+
 /// Once-per-hook announcements; re-armed at the start of every worker run.
 static struct HookAnnouncements
 {
@@ -242,7 +303,6 @@ static struct HookAnnouncements
 	ResettableOnce present11, resizeTarget11, resizeBuffers11;
 	ResettableOnce present12, resizeTarget12, resizeBuffers12;
 	ResettableOnce resizeBuffers1D3D12, resizeBuffers1D3D11, resizeBuffers1D3D10;
-	ResettableOnce arcGetBuffer, arcReleaseBuffer;
 
 	void reset_all()
 	{
@@ -251,7 +311,6 @@ static struct HookAnnouncements
 		present11.reset(); resizeTarget11.reset(); resizeBuffers11.reset();
 		present12.reset(); resizeTarget12.reset(); resizeBuffers12.reset();
 		resizeBuffers1D3D12.reset(); resizeBuffers1D3D11.reset(); resizeBuffers1D3D10.reset();
-		arcGetBuffer.reset(); arcReleaseBuffer.reset();
 	}
 } g_announce;
 
@@ -260,7 +319,6 @@ static std::shared_ptr<spdlog::logger> g_logD3D9;
 static std::shared_ptr<spdlog::logger> g_logD3D10;
 static std::shared_ptr<spdlog::logger> g_logD3D11;
 static std::shared_ptr<spdlog::logger> g_logD3D12;
-static std::shared_ptr<spdlog::logger> g_logArc;
 
 static void BindChannelLoggers()
 {
@@ -272,7 +330,6 @@ static void BindChannelLoggers()
 	g_logD3D10 = base->clone("d3d10");
 	g_logD3D11 = base->clone("d3d11");
 	g_logD3D12 = base->clone("d3d12");
-	g_logArc = base->clone("arc");
 }
 
 static void ClearChannelLoggers()
@@ -282,7 +339,6 @@ static void ClearChannelLoggers()
 	g_logD3D10.reset();
 	g_logD3D11.reset();
 	g_logD3D12.reset();
-	g_logArc.reset();
 }
 
 /// True when this swap chain was created for TDevice and that API is enabled.
@@ -605,6 +661,11 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	// Core Audio Hooks
 	// 
 #ifndef HYDRAHOOK_NO_COREAUDIO
+	static Hook<CallConvention::stdcall_t, HRESULT, IAudioClient*, AUDCLNT_SHAREMODE, DWORD,
+	            REFERENCE_TIME, REFERENCE_TIME, const WAVEFORMATEX*, LPCGUID> arcInitializeHook;
+	static Hook<CallConvention::stdcall_t, HRESULT, IAudioClient3*, DWORD, UINT32,
+	            const WAVEFORMATEX*, LPCGUID> arcSharedHook;
+	static Hook<CallConvention::stdcall_t, HRESULT, IAudioClient*, REFIID, void**> arcServiceHook;
 	static Hook<CallConvention::stdcall_t, HRESULT, IAudioRenderClient*, UINT32, BYTE**> arcGetBufferHook;
 	static Hook<CallConvention::stdcall_t, HRESULT, IAudioRenderClient*, UINT32, DWORD> arcReleaseBufferHook;
 #else
@@ -1892,89 +1953,50 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	{
 		try
 		{
-			const std::unique_ptr<CoreAudioHooking::AudioRenderClientHook> arc(
-				new CoreAudioHooking::AudioRenderClientHook);
-
-			logger->info("Hooking IAudioRenderClient::GetBuffer");
-
-			arcGetBufferHook.apply(arc->vtable()[CoreAudioHooking::GetBuffer], [](
-			                       IAudioRenderClient* client,
-			                       UINT32 NumFramesRequested,
-			                       BYTE** ppData
-		                       ) -> HRESULT
-			                       {
-				                       HookActivityTracker::Guard guard;
-
-				                       if (guard.invoke)
-				                       {
-					                       g_announce.arcGetBuffer.call([&pClient = client]()
-					                       {
-						                       if (g_logArc) g_logArc->info(
-							                       "++ IAudioRenderClient::GetBuffer called");
-
-						                       engine->CoreAudio.pARC = pClient;
-					                       });
-
-					                       HYDRAHOOK_EVT_PRE_EXTENSION pre;
-					                       HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&pre, engine, engine->CustomContext);
-
-					                       INVOKE_ARC_CALLBACK(engine, EvtHydraHookARCPreGetBuffer, client,
-					                                           NumFramesRequested, ppData, &pre);
-				                       }
-
-				                       const auto ret = arcGetBufferHook.call_orig(client, NumFramesRequested, ppData);
-
-				                       if (guard.invoke)
-				                       {
-					                       HYDRAHOOK_EVT_POST_EXTENSION post;
-					                       HYDRAHOOK_EVT_POST_EXTENSION_INIT(&post, engine, engine->CustomContext);
-
-					                       INVOKE_ARC_CALLBACK(engine, EvtHydraHookARCPostGetBuffer, client,
-					                                           NumFramesRequested, ppData, &post);
-				                       }
-
-				                       return ret;
-			                       });
-
-			logger->info("Hooking IAudioRenderClient::ReleaseBuffer");
-
-			arcReleaseBufferHook.apply(arc->vtable()[CoreAudioHooking::ReleaseBuffer], [](
-			                           IAudioRenderClient* client,
-			                           UINT32 NumFramesWritten,
-			                           DWORD dwFlags
-		                           ) -> HRESULT
-			                           {
-				                           HookActivityTracker::Guard guard;
-
-				                           if (guard.invoke)
-				                           {
-					                           g_announce.arcReleaseBuffer.call([]()
-					                           {
-						                           if (g_logArc) g_logArc->info(
-							                           "++ IAudioRenderClient::ReleaseBuffer called");
-					                           });
-
-					                           HYDRAHOOK_EVT_PRE_EXTENSION pre;
-					                           HYDRAHOOK_EVT_PRE_EXTENSION_INIT(&pre, engine, engine->CustomContext);
-
-					                           INVOKE_ARC_CALLBACK(engine, EvtHydraHookARCPreReleaseBuffer, client,
-					                                               NumFramesWritten, dwFlags, &pre);
-				                           }
-
-				                           const auto ret = arcReleaseBufferHook.call_orig(
-					                           client, NumFramesWritten, dwFlags);
-
-				                           if (guard.invoke)
-				                           {
-					                           HYDRAHOOK_EVT_POST_EXTENSION post;
-					                           HYDRAHOOK_EVT_POST_EXTENSION_INIT(&post, engine, engine->CustomContext);
-
-					                           INVOKE_ARC_CALLBACK(engine, EvtHydraHookARCPostReleaseBuffer, client,
-					                                               NumFramesWritten, dwFlags, &post);
-				                           }
-
-				                           return ret;
-			                           });
+			CoreAudioHooking::ProbeScope suppress;
+			const CoreAudioHooking::AudioRenderClientHook arc;
+			CoreAudioHooking::ResetFormats(arc.mix);
+			logger->info("Hooking Core Audio stream initialization and render buffers");
+			arcInitializeHook.apply(arc.initialize, [](IAudioClient* client, AUDCLNT_SHAREMODE mode, DWORD flags,
+				REFERENCE_TIME duration, REFERENCE_TIME period, const WAVEFORMATEX* wave, LPCGUID session)
+			{
+				HookActivityTracker::Guard guard;
+				const auto hr = arcInitializeHook.call_orig(client, mode, flags, duration, period, wave, session);
+				if (guard.invoke && !CoreAudioHooking::probing && SUCCEEDED(hr))
+					CoreAudioHooking::RecordInitialization(ArcIdentity(client).Get(), wave, mode, flags);
+				return hr;
+			});
+			if (arc.initializeShared)
+			{
+				arcSharedHook.apply(arc.initializeShared, [](IAudioClient3* client, DWORD flags, UINT32 period,
+					const WAVEFORMATEX* wave, LPCGUID session)
+				{
+					HookActivityTracker::Guard guard;
+					const auto hr = arcSharedHook.call_orig(client, flags, period, wave, session);
+					if (guard.invoke && !CoreAudioHooking::probing && SUCCEEDED(hr))
+						CoreAudioHooking::RecordInitialization(ArcIdentity(client).Get(), wave, AUDCLNT_SHAREMODE_SHARED, flags);
+					return hr;
+				});
+			}
+			arcServiceHook.apply(arc.getService, [](IAudioClient* client, REFIID iid, void** service)
+			{
+				HookActivityTracker::Guard guard;
+				const auto hr = arcServiceHook.call_orig(client, iid, service);
+				if (guard.invoke && !CoreAudioHooking::probing && SUCCEEDED(hr) &&
+				    iid == __uuidof(IAudioRenderClient) && service && *service)
+					CoreAudioHooking::RecordService(ArcIdentity(client).Get(), static_cast<IAudioRenderClient*>(*service));
+				return hr;
+			});
+			arcGetBufferHook.apply(arc.getBuffer, [](IAudioRenderClient* client, UINT32 frames, BYTE** data)
+			{
+				return DispatchArcBuffer(arcGetBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreGetBuffer,
+					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostGetBuffer, client, frames, data);
+			});
+			arcReleaseBufferHook.apply(arc.releaseBuffer, [](IAudioRenderClient* client, UINT32 frames, DWORD flags)
+			{
+				return DispatchArcBuffer(arcReleaseBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreReleaseBuffer,
+					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostReleaseBuffer, client, frames, flags);
+			});
 		}
 		catch (DetourException& ex)
 		{
@@ -2050,6 +2072,9 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #ifndef HYDRAHOOK_NO_COREAUDIO
 		rm(arcReleaseBufferHook);
 		rm(arcGetBufferHook);
+		rm(arcServiceHook);
+		rm(arcSharedHook);
+		rm(arcInitializeHook);
 #endif
 
 		rm(swapChainResizeBuffers1Hook);
@@ -2109,7 +2134,11 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		ZeroMemory(&engine->EventsD3D10, sizeof(engine->EventsD3D10));
 		ZeroMemory(&engine->EventsD3D11, sizeof(engine->EventsD3D11));
 		ZeroMemory(&engine->EventsD3D12, sizeof(engine->EventsD3D12));
-		ZeroMemory(&engine->EventsARC, sizeof(engine->EventsARC));
+		{
+			SrwExclusiveLock lock(&engine->ArcCallbackLock);
+			engine->EventsARC = {};
+		}
+		CoreAudioHooking::ResetFormats();
 
 #ifndef HYDRAHOOK_NO_D3D12
 		if (ownedDxgiModule && allRemoved)

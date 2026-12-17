@@ -420,6 +420,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      * @retval HYDRAHOOK_ERROR_NONE Success.
      * @retval HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE Engine is NULL.
      * @retval HYDRAHOOK_ERROR_CONTEXT_ALLOCATION_FAILED malloc failed.
+     * @retval HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE An ARC callback still uses the old context.
      */
     HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineAllocCustomContext(
         _In_
@@ -435,6 +436,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      * @param[in] Engine Valid engine handle.
      * @retval HYDRAHOOK_ERROR_NONE Success.
      * @retval HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE Engine is NULL.
+     * @retval HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE An ARC callback still uses this context.
      */
     HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineFreeCustomContext(
         _In_
@@ -519,6 +521,9 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
 
     /**
      * @brief Registers Core Audio (IAudioRenderClient) event callbacks.
+     * Register after constructing the custom context. Registration publishes the current
+     * context to audio threads; register again after replacing it. A buffer call racing
+     * registration can skip callbacks instead of blocking the audio thread.
      * @param[in] Engine Valid engine handle.
      * @param[in] Callbacks Callback collection; NULL pointers are ignored.
      */

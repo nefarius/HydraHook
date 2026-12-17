@@ -53,6 +53,7 @@ SOFTWARE.
 #include "Engine.h"
 #include "CrashHandler.h"
 #include "Game/Game.h"
+#include "Game/ArcFormat.h"
 #include "Game/Shutdown.h"
 #include "Utils/Global.h"
 #include "Utils/Hook.h"
@@ -636,7 +637,11 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineUnhook(PHYDRAHOOK_ENGINE Engine)
 		ZeroMemory(&Engine->EventsD3D10, sizeof(Engine->EventsD3D10));
 		ZeroMemory(&Engine->EventsD3D11, sizeof(Engine->EventsD3D11));
 		ZeroMemory(&Engine->EventsD3D12, sizeof(Engine->EventsD3D12));
-		ZeroMemory(&Engine->EventsARC, sizeof(Engine->EventsARC));
+		{
+			SrwExclusiveLock lock(&Engine->ArcCallbackLock);
+			Engine->EventsARC = {};
+		}
+		CoreAudioHooking::ResetFormats();
 		Engine->DrainIncomplete.store(false, std::memory_order_release);
 	}
 
@@ -644,7 +649,6 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineUnhook(PHYDRAHOOK_ENGINE Engine)
 	Engine->EngineThread = nullptr;
 
 	ClearRenderPipeline(Engine->RenderPipeline);
-	ZeroMemory(&Engine->CoreAudio, sizeof(Engine->CoreAudio));
 	Engine->GameVersion = HydraHookDirect3DVersionUnknown;
 
 	return HYDRAHOOK_ERROR_NONE;
@@ -681,7 +685,7 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineRehook(PHYDRAHOOK_ENGINE Engine)
 	}
 
 	Engine->DrainIncomplete.store(false, std::memory_order_release);
-
+	CoreAudioHooking::ResetFormats();
 	HookActivityTracker::reset();
 	Engine->ShutdownCleanupDone.store(false);
 	Engine->FreeLibraryHookActive.store(false);
@@ -692,10 +696,12 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineRehook(PHYDRAHOOK_ENGINE Engine)
 	Engine->EventsD3D10 = Engine->SavedEventsD3D10;
 	Engine->EventsD3D11 = Engine->SavedEventsD3D11;
 	Engine->EventsD3D12 = Engine->SavedEventsD3D12;
-	Engine->EventsARC = Engine->SavedEventsARC;
+	{
+		SrwExclusiveLock lock(&Engine->ArcCallbackLock);
+		Engine->EventsARC = Engine->SavedEventsARC;
+	}
 
 	ClearRenderPipeline(Engine->RenderPipeline);
-	ZeroMemory(&Engine->CoreAudio, sizeof(Engine->CoreAudio));
 	Engine->GameVersion = HydraHookDirect3DVersionUnknown;
 	Engine->LastShutdownOrigin.store(HydraHookIpcShutdownOriginNone, std::memory_order_release);
 	Engine->IpcGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -740,7 +746,9 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineAllocCustomContext(PHYDRAHOOK_ENGIN
 
 	if (Engine->CustomContext.load(std::memory_order_acquire))
 	{
-		HydraHookEngineFreeCustomContext(Engine);
+		const auto result = HydraHookEngineFreeCustomContext(Engine);
+		if (result != HYDRAHOOK_ERROR_NONE)
+			return result;
 	}
 
 	void* block = malloc(ContextSize);
@@ -765,10 +773,13 @@ HYDRAHOOK_API HYDRAHOOK_ERROR HydraHookEngineFreeCustomContext(PHYDRAHOOK_ENGINE
 		return HYDRAHOOK_ERROR_INVALID_ENGINE_HANDLE;
 	}
 
-	if (PVOID ctx = Engine->CustomContext.exchange(nullptr, std::memory_order_acq_rel))
-	{
-		free(ctx);
-	}
+	SrwExclusiveLock lock(&Engine->ArcCallbackLock);
+	if (Engine->ArcContextUsers.load(std::memory_order_acquire))
+		return HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE;
+	Engine->ArcContext = nullptr;
+	PVOID ctx = Engine->CustomContext.exchange(nullptr, std::memory_order_acq_rel);
+	lock.unlock();
+	free(ctx);
 
 	return HYDRAHOOK_ERROR_NONE;
 }
@@ -951,9 +962,25 @@ HYDRAHOOK_API VOID HydraHookEngineSetARCEventCallbacks(PHYDRAHOOK_ENGINE Engine,
 {
 	if (Engine && Callbacks)
 	{
+		SrwExclusiveLock lock(&Engine->ArcCallbackLock);
+		Engine->ArcContext = Engine->CustomContext.load(std::memory_order_acquire);
 		Engine->EventsARC = *Callbacks;
 		Engine->SavedEventsARC = *Callbacks;
 	}
+}
+
+HYDRAHOOK_API BOOL HydraHookEngineGetARCCallResult(PHYDRAHOOK_EVT_POST_EXTENSION Extension, HRESULT* Result)
+{
+	const auto* scope = ArcPostCallbackScope::Current;
+	if (!scope || !Extension || scope->Extension != Extension || !Result)
+		return FALSE;
+	*Result = scope->Result;
+	return TRUE;
+}
+
+HYDRAHOOK_API BOOL HydraHookEngineGetARCFormat(IAudioRenderClient* Client, PHYDRAHOOK_ARC_FORMAT Format)
+{
+	return Format && Format->Size >= sizeof(*Format) && CoreAudioHooking::LookupFormat(Client, *Format);
 }
 
 #endif

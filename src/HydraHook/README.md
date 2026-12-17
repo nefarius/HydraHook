@@ -134,6 +134,14 @@ The optional [D3D12 readback API](../../include/HydraHook/Engine/HydraHookD3D12R
 - **DXGI**: [DXGI.h](Game/Hook/DXGI.h) defines vtable indices (e.g. `Present = 8`, `ResizeBuffers = 13`, `ResizeTarget = 14`, `IDXGISwapChain1::Present1 = 22`, `IDXGISwapChain3::ResizeBuffers1 = 37`).
 - **AudioRenderClient**: Uses MMDevice API (`IMMDeviceEnumerator` -> `IMMDevice` -> `IAudioClient` -> `IAudioRenderClient`) to obtain the vtable. Swap-chain probers fall back from `IDXGISwapChain3` to `IDXGISwapChain1` to `IDXGISwapChain` so `Present1` is still captured when `IDXGISwapChain3` is absent.
 
+### Core Audio stream lifetime
+
+`CoreAudio.HookCoreAudio` enables WASAPI probing. The worker balances COM initialization and releases the mix format even if probing fails. Successful `IAudioClient::Initialize` and, where available, `IAudioClient3::InitializeSharedAudioStream` calls associate the parsed format with the client's COM identity. `GetService` associates that snapshot with the render client. Each table holds 128 entries and retains no COM references. A new initialization gets a new stream ID. Unhook clears associations after callbacks drain.
+
+Initialize `HYDRAHOOK_ARC_FORMAT` with `HYDRAHOOK_ARC_FORMAT_INIT`. `HydraHookEngineGetARCFormat` uses a nonblocking lookup. Only a successful result with `IsExact` permits interpreting sample bytes. A missing, unsupported or evicted stream can return the default endpoint mix for display only. A busy or unavailable lookup returns `FALSE`.
+
+Register ARC callbacks after constructing the custom context. Registration publishes the table and context together; register again after replacing the context. Buffer callbacks skip a contended snapshot. Freeing or replacing a context in use by ARC returns `HYDRAHOOK_ERROR_UNHOOK_INCOMPLETE`. `HydraHookEngineGetARCCallResult` accepts only the current thread's active ARC post extension. Check the HRESULT before reading `GetBuffer` output, and finish using the buffer before the original `ReleaseBuffer`.
+
 ### DXGI compatibility catalog
 
 A catalog file authorizes one x64 DXGI CodeView GUID and age and one getter RVA. HydraHook reads `%LOCALAPPDATA%\HydraHook\HydraHookDxgiCatalog.dll` asynchronously when D3D12 hooks are enabled, starting after factory capture is installed. Recorded and built-in associations are available while verification is pending. Hook startup and teardown proceed without waiting for the optional read. A pending read retains a module reference until it completes. The path must be on a fixed local volume with no reparse points. It reads the PE as data, validates Authenticode with cached trust information, and checks the signer's public key against the key pinned from the HydraHook release. Built-in entries take precedence. The external entry is used only when its CodeView record matches the loaded DXGI image and the corresponding COM vtable slot contains exactly the configured address. A missing, unusable, or unrelated catalog leaves the existing queue resolution paths available.
@@ -203,6 +211,8 @@ The status block (`HydraHookIpcStatus` in [EngineIpc.h](EngineIpc.h)) is version
 - **Public headers**: `include/HydraHook/Engine/` (HydraHookCore.h, HydraHookDirect3D9.h, HydraHookDirect3D10.h, HydraHookDirect3D11.h, HydraHookDirect3D12.h, HydraHookCoreAudio.h).
 
 ## Testing
+
+`HydraHookTests.exe` covers format parsing, stream generation and fallback, scoped HRESULT access, buffer pairing, ring overflow, PCM conversion, DSP and FFT behavior. The additional WASAPI smoke test opens an unstarted stream, checks a failed and successful buffer request and releases a silent frame. Only the live test skips when the endpoint or service is unavailable. The Windows samples job builds and stages `HydraHook-Audio.dll` for x86 and x64.
 
 The tagged release workflow checks the staged and extracted archives against architecture-specific manifests. The x64 manifest requires the signed Locksmith DLL.
 

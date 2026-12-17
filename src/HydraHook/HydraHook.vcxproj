@@ -402,6 +402,7 @@
     <ClInclude Include="Engine.h" />
     <ClInclude Include="EngineIpc.h" />
     <ClInclude Include="Exceptions.hpp" />
+    <ClInclude Include="Game\ArcFormat.h" />
     <ClInclude Include="Game\Hook\AudioRenderClientHook.h" />
     <ClInclude Include="Game\Hook\Direct3D12.h" />
     <ClInclude Include="Game\Hook\DXGI.h" />

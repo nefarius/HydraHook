@@ -132,6 +132,9 @@
     <ClInclude Include="Exceptions.hpp">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="Game\ArcFormat.h">
+      <Filter>Game\Hook\CoreAudio</Filter>
+    </ClInclude>
     <ClInclude Include="Game\Hook\AudioRenderClientHook.h">
       <Filter>Game\Hook\CoreAudio</Filter>
     </ClInclude>

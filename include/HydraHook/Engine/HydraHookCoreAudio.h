@@ -39,6 +39,62 @@ SOFTWARE.
 #include "HydraHookCore.h"
 #include <Audioclient.h>
 
+/** Interleaved sample representation. PCM8 is unsigned; wider PCM is signed. */
+typedef enum _HYDRAHOOK_ARC_SAMPLE_FORMAT
+{
+    HydraHookArcUnknown,
+    HydraHookArcFloat32,
+    HydraHookArcPcm16,
+    HydraHookArcPcm24,
+    HydraHookArcPcm32,
+    HydraHookArcPcm8
+} HYDRAHOOK_ARC_SAMPLE_FORMAT;
+
+/** Snapshot of a render stream or the probed default endpoint (display only). */
+typedef struct _HYDRAHOOK_ARC_FORMAT
+{
+    SIZE_T Size;                          /**< Set by HYDRAHOOK_ARC_FORMAT_INIT. */
+    UINT32 SampleRate;                    /**< Frames per second. */
+    UINT32 Channels;                      /**< Samples per frame. */
+    UINT32 BitsPerSample;                 /**< Container width. */
+    UINT32 ValidBitsPerSample;            /**< Significant bits in each container. */
+    UINT32 BlockAlign;                    /**< Bytes per frame. */
+    UINT32 ChannelMask;                   /**< Speaker positions, zero if unspecified. */
+    HYDRAHOOK_ARC_SAMPLE_FORMAT SampleFormat; /**< Sample encoding. */
+    AUDCLNT_SHAREMODE ShareMode;           /**< WASAPI sharing mode for exact streams. */
+    UINT32 StreamFlags;                   /**< Initialization flags for exact streams. */
+    BOOL IsExact;                         /**< FALSE forbids using this layout to access buffers. */
+    UINT64 StreamId;                      /**< Stream generation, zero for fallback. */
+} HYDRAHOOK_ARC_FORMAT, *PHYDRAHOOK_ARC_FORMAT;
+
+/** Initialize before querying a format. */
+VOID FORCEINLINE HYDRAHOOK_ARC_FORMAT_INIT(_Out_ PHYDRAHOOK_ARC_FORMAT Format)
+{
+    ZeroMemory(Format, sizeof(*Format));
+    Format->Size = sizeof(*Format);
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+#ifndef HYDRAHOOK_NO_COREAUDIO
+/** Return TRUE and the original HRESULT only inside the corresponding ARC post callback.
+ * Check the result before reading GetBuffer output; failure leaves no usable data.
+ */
+HYDRAHOOK_API BOOL HydraHookEngineGetARCCallResult(
+    _In_ PHYDRAHOOK_EVT_POST_EXTENSION Extension, _Out_ HRESULT* Result);
+
+/** Query a live render client, or pass NULL for the default endpoint mix.
+ * Returns FALSE if unavailable or busy. On TRUE, require IsExact before accessing
+ * samples: the endpoint mix need not match a stream created before hooking.
+ */
+HYDRAHOOK_API BOOL HydraHookEngineGetARCFormat(
+    _In_opt_ IAudioRenderClient* Client, _Inout_ PHYDRAHOOK_ARC_FORMAT Format);
+#endif
+#ifdef __cplusplus
+}
+#endif
+
 /** @brief Pre-GetBuffer callback for IAudioRenderClient. */
 typedef
 _Function_class_(EVT_HYDRAHOOK_ARC_PRE_GET_BUFFER)

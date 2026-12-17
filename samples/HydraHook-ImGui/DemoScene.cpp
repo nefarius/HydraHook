@@ -51,6 +51,14 @@ struct OverlaySceneContext
 	float progressDir = 1.0f;
 };
 
+void OnOverlayConfigureEngine(HYDRAHOOK_ENGINE_CONFIG&)
+{
+}
+
+void OnOverlayEngineHooked(OverlaySceneContext*, PHYDRAHOOK_ENGINE)
+{
+}
+
 size_t OverlaySceneContextSize()
 {
 	return sizeof(OverlaySceneContext);
