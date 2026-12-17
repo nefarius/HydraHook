@@ -350,6 +350,11 @@ void RenderScene(OverlaySceneContext* scene)
 				names[badge.encoding], badge.exact ? "Exact" : "Mix fallback (no PCM)");
 		else
 			ImGui::TextDisabled("Waiting for a supported WASAPI stream");
+		if (badge.exact)
+			ImGui::TextDisabled("Metering #%llu", scene->rendered.id);
+		const auto target = scene->manual.load();
+		if (target && (!badge.exact || target != scene->rendered.id))
+			ImGui::TextDisabled("Waiting for stream #%llu", target);
 		Spectrum(*scene, badge.rate ? badge.rate : 48000);
 		MeterRow("L", Meter::Measure(scene->history, &Stereo::left));
 		MeterRow("R", Meter::Measure(scene->history, &Stereo::right));
