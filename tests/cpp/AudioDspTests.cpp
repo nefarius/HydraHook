@@ -30,6 +30,17 @@ namespace
 		Require(packet(1, 501), "silent keepalive must not renew lease");
 		Require(!packet(1, 502, 2) && packet(2, 503, 2, true), "manual pin overrides activity");
 		Require(packet(1, 1100), "auto resumes after manual selection");
+
+		// The UI still shows 1 after its slot has been recycled.
+		selector = {};
+		packet(1, 0);
+		for (uint64_t id = 2; id <= 17; ++id)
+			packet(id, 1100 + id);
+		Require(!packet(18, 1120), "Unpinned stream displaced an active meter");
+		Require(packet(1, 1121, 1) && selector.selected == 1, "Full table rejected the returning pin");
+		Require(!packet(2, 1122, 1) && packet(1, 1123, 1), "Returning pin lost its meter");
+		Require(selector.streams[0].id == 1 && selector.streams[0].packets == 2,
+			"Pin did not replace the oldest meter or lost its stats");
 	}
 
 	void PinnedPackets()
@@ -44,10 +55,10 @@ namespace
 		std::array<Stereo, 4> block{};
 		dsp.Process(ring, false, first, fmt, data, 1, false, gain);
 		Require(sample == .25f && !ring.Drain(block), "Meter contention bypassed gain or wrote to ring");
-		dsp.processing.test_and_set();
+		Require(dsp.TryAcquire(0), "Cannot acquire idle DSP");
 		dsp.Process(ring, false, first, fmt, data, 1, false, gain);
 		Require(sample == .0625f && !ring.Drain(block), "Overlapping target lost gain");
-		dsp.processing.clear();
+		dsp.state.store(0);
 		dsp.Process(ring, true, first, fmt, data, 1, false, {});
 		fmt.rate = 44100;
 		sample = .5f;
@@ -88,6 +99,9 @@ namespace
 		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
 		fmt.rate = 48000;
 		sample = .1f;
+		Require(!dsp.TryAcquire(3), "Late packet could claim the successor compressor");
+		Require(dsp.TryAcquire(4), "Late packet blocked the successor");
+		dsp.state.store(4);
 		dsp.Process(ring, true, first, fmt, data, 1, false, night, 3);
 		Require(ring.Drain(block, &source) == 1 && source == first && std::abs(sample - .2f) < .0001f &&
 			std::abs(block[0].left - .2f) < .0001f,

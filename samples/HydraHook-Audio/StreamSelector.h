@@ -32,6 +32,11 @@ namespace audio
 				else if (!slot && (!stream.id || (now - stream.lastPacket >= 1000 && stream.id != manual)))
 					slot = &stream;
 			}
+			// A paused pin may have lost its slot between the UI snapshot
+			// and selection. Only the manual pin may evict an active meter.
+			if (!slot && id && id == manual)
+				slot = &*std::min_element(streams.begin(), streams.end(),
+					[](const StreamStats& lhs, const StreamStats& rhs) { return lhs.lastPacket < rhs.lastPacket; });
 			if (!slot)
 				return false;
 			if (slot->id != id)
