@@ -322,6 +322,14 @@ namespace
             Sleep(10);
         }
         client->Stop();
+        // RequestStop is idempotent and keeps the handle valid for the reader.
+        std::thread cancel([capture] {
+            HydraHookProcessAudioRequestStop(capture);
+            HydraHookProcessAudioRequestStop(capture);
+        });
+        UINT32 remaining{};
+        CHECK_HR(HydraHookProcessAudioRead(capture, frames, 512, &remaining, nullptr));
+        cancel.join();
         HydraHookProcessAudioStop(capture);
         CHECK_AUDIO(hr == S_OK && count > 0 && count <= 512);
 
@@ -390,6 +398,7 @@ int RunCoreAudioTests(bool (*waitForRunning)(HMODULE))
     UINT32 count = 42;
     CHECK_AUDIO(HydraHookProcessAudioStart(nullptr) == E_POINTER);
     CHECK_AUDIO(HydraHookProcessAudioRead(nullptr, nullptr, 0, &count, nullptr) == E_INVALIDARG && count == 0);
+    HydraHookProcessAudioRequestStop(nullptr);
     HydraHookProcessAudioStop(nullptr);
     TestFormats();
     TestFormatLookup();

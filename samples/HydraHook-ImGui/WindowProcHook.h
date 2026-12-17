@@ -92,15 +92,18 @@ class OverlayKeyOwnership
 
 	static bool Press(Slot& slot, bool exclusive, bool repeat)
 	{
-		if (!repeat || slot.load() == Unknown)
+		if (!repeat)
 			slot.store(exclusive ? Overlay : Game);
+		else if (slot.load() == Unknown)
+			slot.store(Game);
 		return exclusive || slot.load() == Overlay;
 	}
 
-	static bool Release(Slot& slot, bool exclusive)
+	static bool Release(Slot& slot)
 	{
 		const auto owner = slot.exchange(Unknown);
-		return owner == Overlay || (owner == Unknown && exclusive);
+		// The press may predate hook installation. Only suppress known panel releases.
+		return owner == Overlay;
 	}
 
 public:
@@ -127,7 +130,7 @@ public:
 			if (key.VKey >= 256)
 				return exclusive;
 			auto& owner = device.keys[key.VKey + ((key.Flags & RI_KEY_E0) ? 256 : 0)];
-			return (key.Flags & RI_KEY_BREAK) ? Release(owner, exclusive) : Press(owner, exclusive, true);
+			return (key.Flags & RI_KEY_BREAK) ? Release(owner) : Press(owner, exclusive, owner.load() != Unknown);
 		}
 		// WM_INPUT is indivisible. A game-owned release takes precedence
 		// over motion or another button change in the same mouse report.
@@ -137,7 +140,7 @@ public:
 		{
 			if (flags & (RI_MOUSE_BUTTON_1_UP << (2 * i)))
 			{
-				const bool owned = Release(device.buttons[i], exclusive);
+				const bool owned = Release(device.buttons[i]);
 				forwardRelease |= !owned;
 				suppress |= owned;
 			}
@@ -177,12 +180,12 @@ public:
 			if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
 				return Press(keys_[key], exclusive, (param & (1L << 30)) != 0);
 			if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
-				return Release(keys_[key], exclusive);
+				return Release(keys_[key]);
 		}
 		bool down{};
 		const int button = OverlayButton(msg, key, &down);
 		if (button >= 0)
-			return down ? Press(buttons_[button], exclusive, false) : Release(buttons_[button], exclusive);
+			return down ? Press(buttons_[button], exclusive, false) : Release(buttons_[button]);
 		return exclusive && IsOverlayInput(msg, param);
 	}
 };

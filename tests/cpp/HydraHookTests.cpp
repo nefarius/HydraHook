@@ -1060,6 +1060,10 @@ namespace
             ownership.Publish(ownership.Snapshot(), true, true);
             Check(ownership.OwnsInput(), "new frame can reopen panel", __FILE__, __LINE__);
             OverlayKeyOwnership keys;
+            Check(!keys.Filter(WM_KEYUP, 'B', 0, true) && !keys.Filter(WM_RBUTTONUP, 0, 0, true),
+                  "game releases from before hook installation", __FILE__, __LINE__);
+            Check(keys.Filter(WM_KEYDOWN, 'B', 1L << 30, true) && !keys.Filter(WM_KEYUP, 'B', 0, true),
+                  "repeat of a pre-hook press preserves the game release", __FILE__, __LINE__);
             Check(!keys.Filter(WM_KEYDOWN, VK_SHIFT, 0, false) && !keys.Filter(WM_KEYUP, VK_SHIFT, 0, true),
                   "release a game modifier held when controls opened", __FILE__, __LINE__);
             Check(keys.Filter(WM_KEYDOWN, VK_RETURN, 0, true) && keys.Filter(WM_KEYUP, VK_RETURN, 0, false),
@@ -1075,6 +1079,8 @@ namespace
             RAWINPUT packet{};
             packet.header.dwType = RIM_TYPEKEYBOARD;
             packet.data.keyboard.VKey = VK_RETURN;
+            packet.data.keyboard.Flags = RI_KEY_BREAK;
+            Check(!keys.FilterRaw(packet, true), "pre-hook raw key release", __FILE__, __LINE__);
             for (const bool panel : {false, true})
             {
                 packet.data.keyboard.Flags = RI_KEY_E0;
@@ -1084,6 +1090,8 @@ namespace
             }
             packet = {};
             packet.header.dwType = RIM_TYPEMOUSE;
+            packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_2_UP;
+            Check(!keys.FilterRaw(packet, true), "pre-hook raw button release", __FILE__, __LINE__);
             for (const bool panel : {false, true})
             {
                 packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_5_DOWN;

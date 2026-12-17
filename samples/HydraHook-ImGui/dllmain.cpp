@@ -1248,13 +1248,18 @@ void EvtHydraHookD3D12Present(
 		return true;
 	}, true);
 
-	if (!initialized)
+	if (!initialized || !currentQueue || currentQueue.Get() != d.pCommandQueue)
 		return;
 
-	if (!BeginOverlayFrame(ctx))
-		return;
-
-	if (currentQueue.Get() != d.pCommandQueue)
+	// Only a submitted frame may take exclusive input or refresh the
+	// recovery heartbeat. Hiding or releasing input still takes effect now.
+	const auto snapshot = ctx.input.Snapshot();
+	const bool closing = OverlayInputState::CloseRequested(snapshot);
+	const auto state = UpdateOverlayState(ctx.scene, closing);
+	if (!state.acceptInput && ctx.input.Publish(snapshot, false, false))
+		RequestOverlayRelease(ctx);
+	DeliverPendingRelease(ctx);
+	if (!state.render)
 		return;
 
 	ImGuiScope imguiFrame(ctx);
@@ -1303,9 +1308,13 @@ void EvtHydraHookD3D12Present(
 	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
 	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
 	d.pCommandList->ResourceBarrier(1, &barrier);
-	d.pCommandList->Close();
+	if (FAILED(d.pCommandList->Close()))
+		return;
 
 	d.pCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList* const*)&d.pCommandList);
+	if (state.acceptInput && ctx.input.Publish(snapshot, true, state.exclusiveInput))
+		RequestOverlayRelease(ctx);
+	ctx.lastFrame.store(GetTickCount64());
 	const UINT64 nextFence = d.fenceLastSignaledValue + 1;
 	const HRESULT signalHr = d.pCommandQueue->Signal(d.pFence, nextFence);
 	if (SUCCEEDED(signalHr))
@@ -1525,7 +1534,22 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.input.Accepts())
 		return 0;
 
-	ImGuiScope scope(ctx);
+	// Preserve the routing decision even when a busy backend cannot take
+	// this message. Shift must not prevent dispatch of the following F12.
+	ImGuiScope scope(ctx, std::chrono::milliseconds(2));
+	if (!scope.owns_lock())
+	{
+		bool down = false;
+		const int button = OverlayButton(msg, wParam, &down);
+		if (button >= 0 && !down)
+		{
+			const auto bit = 1u << button;
+			ctx.deferredButtons.fetch_or(ctx.forwardedButtons.fetch_and(~bit) & bit);
+			if (!ctx.forwardedButtons.load() && ctx.overlayOwnsCapture.exchange(false) && ::GetCapture() == hWnd)
+				::ReleaseCapture();
+		}
+		return consumed && (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP || msg == WM_XBUTTONDBLCLK || msg == WM_UNICHAR);
+	}
 	if (ctx.holdInput.load() || ctx.inputClosed.load() || !ctx.input.Accepts()
 		|| !ImGui::GetCurrentContext() || !ImGui::GetIO().BackendPlatformUserData)
 		return 0;

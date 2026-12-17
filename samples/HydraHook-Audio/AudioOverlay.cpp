@@ -38,8 +38,19 @@ struct OverlaySceneContext
 	bool visible{true}, interactive{}, cursorDirty{}, curve{}, waveform{};
 	int resolution{1};
 	float gainDb{};
+	// Only start/stop take this mutex. Cancellation never waits for a read.
 	std::mutex captureMutex;
+	static constexpr unsigned Owner = 1, Reader = 2;
+	std::atomic<unsigned> holders{};
 	HYDRAHOOK_PROCESS_AUDIO capture{};
+
+	void ReleaseCaptureHolder(unsigned bit)
+	{
+		auto handle = capture;
+		if (holders.fetch_and(~bit) == bit)
+			HydraHookProcessAudioStop(handle);
+	}
+
 	HRESULT captureStatus = S_FALSE;
 	UINT32 mixDropped{};
 	bool forceMix{}, usingMix{};
@@ -170,13 +181,12 @@ namespace
 		for (int pass = 0; pass < 8; ++pass)
 		{
 			UINT32 count{};
-			{
-				std::unique_lock reader(scene.captureMutex, std::try_to_lock);
-				if (!reader || !scene.capture)
-					break;
-				scene.captureStatus = HydraHookProcessAudioRead(scene.capture, frames.data(),
-					static_cast<UINT32>(frames.size()), &count, &scene.mixDropped);
-			}
+			unsigned expected = OverlaySceneContext::Owner;
+			if (!scene.holders.compare_exchange_strong(expected, OverlaySceneContext::Owner | OverlaySceneContext::Reader))
+				break;
+			scene.captureStatus = HydraHookProcessAudioRead(scene.capture, frames.data(),
+				static_cast<UINT32>(frames.size()), &count, &scene.mixDropped);
+			scene.ReleaseCaptureHolder(OverlaySceneContext::Reader);
 			if (!count)
 				break;
 			scene.lastMix = now;
@@ -359,12 +369,14 @@ void OnOverlayEngineHooked(OverlaySceneContext* scene, PHYDRAHOOK_ENGINE engine)
 {
 	{
 		std::lock_guard lock(scene->captureMutex);
-		if (!scene->capture)
+		if (!scene->holders.load())
 		{
 			scene->lastMix = 0;
 			scene->mix.fill({});
 			scene->mixDropped = 0;
 			scene->captureStatus = HydraHookProcessAudioStart(&scene->capture);
+			if (SUCCEEDED(scene->captureStatus))
+				scene->holders.store(OverlaySceneContext::Owner);
 		}
 	}
 	HYDRAHOOK_ARC_EVENT_CALLBACKS callbacks;
@@ -414,8 +426,11 @@ void OnOverlayShutdown(OverlaySceneContext*) {}
 void OnOverlayStopRequested(OverlaySceneContext* scene)
 {
 	std::lock_guard lock(scene->captureMutex);
-	HydraHookProcessAudioStop(scene->capture);
-	scene->capture = nullptr;
+	if (scene->holders.load() & OverlaySceneContext::Owner)
+	{
+		HydraHookProcessAudioRequestStop(scene->capture);
+		scene->ReleaseCaptureHolder(OverlaySceneContext::Owner);
+	}
 }
 
 void RenderScene(OverlaySceneContext* scene)

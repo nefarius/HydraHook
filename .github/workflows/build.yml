@@ -258,6 +258,7 @@ jobs:
             'HydraHookEngineGetARCCallResult',
             'HydraHookProcessAudioStart',
             'HydraHookProcessAudioRead',
+            'HydraHookProcessAudioRequestStop',
             'HydraHookProcessAudioStop',
             'HydraHookEngineLogDebug',
             'HydraHookEngineLogInfo',

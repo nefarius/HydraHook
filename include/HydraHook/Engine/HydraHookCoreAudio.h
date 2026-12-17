@@ -105,6 +105,12 @@ HYDRAHOOK_API HRESULT HydraHookProcessAudioRead(
     _Out_writes_to_(Capacity, *Count) HYDRAHOOK_AUDIO_FRAME* Frames,
     _In_ UINT32 Capacity, _Out_ UINT32* Count, _Out_opt_ UINT32* Dropped);
 
+/** Signal cancellation without releasing the handle. May overlap a read.
+ * The caller must keep the handle alive until this call and all reads return,
+ * then call HydraHookProcessAudioStop once. NULL is accepted.
+ */
+HYDRAHOOK_API VOID HydraHookProcessAudioRequestStop(_In_opt_ HYDRAHOOK_PROCESS_AUDIO Capture);
+
 /** Release the handle once, after reads end. NULL is accepted. Signals
  * asynchronous stop without waiting for COM or calling back into the owner.
  * The worker retains its module while Windows holds the activation handler.

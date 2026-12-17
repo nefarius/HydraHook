@@ -293,11 +293,17 @@ HRESULT HydraHookProcessAudioRead(HYDRAHOOK_PROCESS_AUDIO state, HYDRAHOOK_AUDIO
     return S_OK;
 }
 
+void HydraHookProcessAudioRequestStop(HYDRAHOOK_PROCESS_AUDIO state)
+{
+    if (state)
+        SetEvent(state->stop);
+}
+
 void HydraHookProcessAudioStop(HYDRAHOOK_PROCESS_AUDIO state)
 {
     if (state)
     {
-        SetEvent(state->stop);
+        HydraHookProcessAudioRequestStop(state);
         state->Release();
     }
 }
