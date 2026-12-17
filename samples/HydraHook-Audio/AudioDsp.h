@@ -160,11 +160,12 @@ namespace audio
 	{
 		std::atomic_flag processing{};
 		StreamSource owner{};
+		uint32_t ownerGeneration{};
 		AudioDsp pinned;
 
 		template<uint32_t Capacity>
 		void Process(AudioRingBuffer<Capacity>& ring, bool visualize, StreamSource source,
-			const Format& fmt, unsigned char* data, uint32_t frames, bool silent, Settings fx) noexcept
+			const Format& fmt, unsigned char* data, uint32_t frames, bool silent, Settings fx, uint32_t generation = 0) noexcept
 		{
 			// A target change may overlap the previous callback. Use packet-local
 			// state in that case so neither callback waits or shares an envelope.
@@ -173,8 +174,9 @@ namespace audio
 				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
 				return;
 			}
-			if (owner != source)
+			if (owner != source || ownerGeneration != generation)
 			{
+				ownerGeneration = generation;
 				owner = source;
 				pinned = {};
 			}

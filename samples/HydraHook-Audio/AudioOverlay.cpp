@@ -31,6 +31,7 @@ struct OverlaySceneContext
 	std::atomic_flag publishing{};
 	StreamSelector published, display;
 	PinnedDsp dsp;
+	std::atomic<uint32_t> selectionGeneration{};
 
 	// Render threads only.
 	std::mutex ui;
@@ -109,6 +110,7 @@ namespace
 		if (!fmt.Supported(frames))
 			return;
 		const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+		const auto generation = scene->selectionGeneration.load();
 		const auto manual = scene->manual.load();
 		const bool meter = !scene->producing.test_and_set(std::memory_order_acquire);
 		const bool selected = meter &&
@@ -116,7 +118,7 @@ namespace
 		auto settings = scene->params.Snapshot();
 		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId;
 		if (selected || settings.enabled)
-			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings);
+			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings, generation);
 		if (!meter)
 			return;
 		if (selected)
@@ -265,6 +267,7 @@ namespace
 			scene.params.enabled.store(false);
 			scene.dspTarget.store(0);
 			scene.manual.store(id);
+			++scene.selectionGeneration;
 		};
 		char label[96];
 		std::snprintf(label, sizeof(label), "%s #%llu", manual ? "Manual" : "Auto", manual ? manual : scene.display.selected);

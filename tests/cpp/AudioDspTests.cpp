@@ -66,6 +66,15 @@ namespace
 		sample = .1f;
 		dsp.Process(ring, false, second, fmt, data, 1, false, night);
 		Require(std::abs(sample - .2f) < .0001f, "Night Mode retained the previous stream envelope");
+
+		sample = 1.f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 1);
+		fmt.rate = 48000;
+		dsp.Process(ring, false, first, fmt, data, 1, false, {}, 2);
+		fmt.rate = 44100;
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 3);
+		Require(std::abs(sample - .2f) < .0001f, "Reselecting a stream reused stale compression");
 	}
 
 	void Tracker()
