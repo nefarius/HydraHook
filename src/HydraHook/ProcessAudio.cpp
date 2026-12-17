@@ -97,15 +97,27 @@ namespace
         if (FAILED(hr))
             return hr;
 
-        // Activation has no cancellation method. Keep the module and callback alive
-        // until Windows completes it, even if the caller already released the handle.
+        // The event only means GetActivateResult is ready. Windows retains
+        // the handler through callback return and release of the operation.
         if (WaitForSingleObject(completion->ready, INFINITE) != WAIT_OBJECT_0)
             return HRESULT_FROM_WIN32(GetLastError());
-        if (WaitForSingleObject(state->stop, 0) == WAIT_OBJECT_0)
-            return S_OK;
         ComPtr<IUnknown> result;
         HRESULT activated{};
         hr = operation->GetActivateResult(&activated, &result);
+        operation.Reset();
+        // Keep the worker's strong reference until the concrete WRL handler
+        // has no external references. Do this even on failure or early Stop.
+        // Never wait on a render thread or in the caller of Stop.
+        for (;;)
+        {
+            completion.Get()->AddRef();
+            if (completion.Get()->Release() == 1)
+                break;
+            Sleep(1);
+        }
+        completion.Reset();
+        if (WaitForSingleObject(state->stop, 0) == WAIT_OBJECT_0)
+            return S_OK;
         if (FAILED(hr) || FAILED(activated))
             return FAILED(hr) ? hr : activated;
         if (!result)

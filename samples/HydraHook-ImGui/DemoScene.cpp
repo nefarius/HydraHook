@@ -74,7 +74,7 @@ void OverlaySceneDestroy(OverlaySceneContext* scene)
 	scene->~OverlaySceneContext();
 }
 
-OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool)
 {
 	if (scene->f12.Poll(VK_F12))
 		scene->visible.store(!scene->visible.load());

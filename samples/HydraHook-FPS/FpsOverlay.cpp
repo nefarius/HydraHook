@@ -145,7 +145,7 @@ void OverlaySceneDestroy(OverlaySceneContext* scene)
 	scene->~OverlaySceneContext();
 }
 
-OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool)
 {
 	FpsHotkey counterKey;
 	FpsHotkey menuKey;

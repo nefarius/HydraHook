@@ -71,6 +71,8 @@ struct OverlayHostContext
 	std::atomic<bool> acceptInput{ false };
 	std::atomic<bool> exclusiveInput{ false };
 	OverlayKeyOwnership keys;
+	std::atomic<ULONGLONG> lastFrame{};
+	std::atomic<bool> closeRequested{};
 	std::atomic<HWND> inputWindow{ nullptr };
 	// Buttons this hook forwarded to ImGui, and whether that caused the Win32 backend to take capture.
 	std::atomic<uint32_t> forwardedButtons{ 0 };
@@ -302,9 +304,11 @@ static void DeliverPendingRelease(OverlayHostContext& ctx)
 // Returns whether the scene should render.
 static bool BeginOverlayFrame(OverlayHostContext& ctx)
 {
-	const OverlayFrameState state = UpdateOverlayState(ctx.scene);
+	ctx.lastFrame.store(GetTickCount64());
+	const bool closeRequested = ctx.closeRequested.exchange(false);
+	const OverlayFrameState state = UpdateOverlayState(ctx.scene, closeRequested);
 	ctx.exclusiveInput.store(state.acceptInput && state.exclusiveInput);
-	if (ctx.acceptInput.exchange(state.acceptInput) && !state.acceptInput)
+	if ((ctx.acceptInput.exchange(state.acceptInput) && !state.acceptInput) || closeRequested)
 		RequestOverlayRelease(ctx);
 	DeliverPendingRelease(ctx);
 	return state.render;
@@ -508,12 +512,19 @@ void EvtHydraHookGameUnhooked(
 	// A handler that called unhook itself, stalled past the timeout, or could not yet process
 	// the capture-release message cannot be waited on; destroying the context under it is a
 	// use-after-free, so only drop our own render targets when GPU completion is confirmed.
-	if (!UnhookWindowProc(*ctx))
+	const bool windowDrained = UnhookWindowProc(*ctx);
+	// Stop scene workers once engine callbacks drain, even if window or GPU
+	// cleanup has to retain the renderer. No backend state is needed here.
+	if (!HydraHookEngineAreCallbacksDrained(EngineHandle))
+	{
+		HydraHookEngineLogError("Render callbacks did not drain; leaving the ImGui context alive");
+		return;
+	}
+	OnOverlayShutdown(ctx->scene);
+	if (!windowDrained)
 	{
 		HydraHookEngineLogError("WNDPROC unhook did not drain in-flight message handlers; leaving the ImGui context alive");
 		// Render targets are only dropped once no render callback can still use them.
-		if (!HydraHookEngineAreCallbacksDrained(EngineHandle))
-			return;
 		ctx->d3d10Target.Reset();
 		ctx->d3d11Target.Reset();
 #ifdef _WIN64
@@ -522,14 +533,6 @@ void EvtHydraHookGameUnhooked(
 		else
 			HydraHookEngineLogError("Skipping D3D12 overlay resource release on unhook because GPU wait did not complete");
 #endif
-		return;
-	}
-
-	// A render callback that outlived the engine's drain timeout may still hold the context.
-	// Leave ImGui and the context allocated; the engine releases the memory when it is destroyed.
-	if (!HydraHookEngineAreCallbacksDrained(EngineHandle))
-	{
-		HydraHookEngineLogError("Render callbacks did not drain; leaving the ImGui context alive");
 		return;
 	}
 
@@ -585,7 +588,6 @@ void EvtHydraHookGameUnhooked(
 #endif
 
 		ctx->acceptInput.store(false);
-		OnOverlayShutdown(ctx->scene);
 	}
 
 	// Window procedures are restored and drained and the render hooks are gone: nothing
@@ -1404,27 +1406,6 @@ void EvtHydraHookD3D12PostResizeBuffers(
 
 #pragma region WNDPROC Hooking
 
-static int OverlayButton(UINT msg, WPARAM wParam, bool* down)
-{
-	*down = false;
-	switch (msg)
-	{
-	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: *down = true; return 0;
-	case WM_LBUTTONUP: return 0;
-	case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: *down = true; return 1;
-	case WM_RBUTTONUP: return 1;
-	case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: *down = true; return 2;
-	case WM_MBUTTONUP: return 2;
-	case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
-		*down = true;
-		return GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? 3 : 4;
-	case WM_XBUTTONUP:
-		return GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? 3 : 4;
-	default:
-		return -1;
-	}
-}
-
 static void ReleaseOverlayInput(OverlayHostContext& ctx, HWND hWnd, uint32_t generation, bool force)
 {
 	if (!force && generation != ctx.releaseGeneration.load())
@@ -1503,7 +1484,22 @@ static LRESULT ImGuiMessageHandler(void* userData, HWND hWnd, UINT msg, WPARAM w
 	// The Win32 backend queues most input and returns zero. An interactive
 	// scene can own those messages even outside its visible controls.
 	const bool exclusive = ctx.exclusiveInput.load() && !ctx.inputClosed.load();
-	consumed = ctx.keys.Filter(msg, wParam, lParam, exclusive);
+	bool shortcut = false;
+	consumed = ctx.keys.Filter(msg, wParam, lParam, exclusive, &shortcut);
+	// A stalled renderer cannot poll the panel shortcut. Return input on
+	// the window thread and reconcile the scene on the next Present.
+	if (exclusive && shortcut && GetTickCount64() - ctx.lastFrame.load() >= 500 &&
+		(::GetAsyncKeyState(VK_SHIFT) & 0x8000))
+	{
+		ctx.closeRequested.store(true);
+		ctx.exclusiveInput.store(false);
+		ctx.acceptInput.store(false);
+		ImGuiScope scope(ctx, std::chrono::milliseconds(5));
+		if (scope.owns_lock())
+			ReleaseOverlayInput(ctx, hWnd, 0, true);
+		else if (ctx.overlayOwnsCapture.exchange(false) && ::GetCapture() == hWnd)
+			::ReleaseCapture();
+	}
 	if (consumed && msg == WM_INPUT)
 		return ::DefWindowProcW(hWnd, msg, wParam, lParam); // RIM_INPUT cleanup
 

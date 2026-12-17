@@ -327,7 +327,7 @@ size_t OverlaySceneContextSize() { return sizeof(OverlaySceneContext); }
 void OverlaySceneConstruct(OverlaySceneContext* scene) { new (scene) OverlaySceneContext(); }
 void OverlaySceneDestroy(OverlaySceneContext* scene)
 {
-	HydraHookProcessAudioStop(scene->capture);
+	OnOverlayShutdown(scene);
 	scene->~OverlaySceneContext();
 }
 
@@ -346,10 +346,16 @@ void OnOverlayEngineHooked(OverlaySceneContext* scene, PHYDRAHOOK_ENGINE engine)
 	HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
 }
 
-OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene)
+OverlayFrameState UpdateOverlayState(OverlaySceneContext* scene, bool closeRequested)
 {
 	std::lock_guard lock(scene->ui);
-	if (scene->toggle.Poll(VK_F12))
+	const bool pressed = scene->toggle.Poll(VK_F12);
+	if (closeRequested)
+	{
+		scene->interactive = false;
+		scene->cursorDirty = true;
+	}
+	else if (pressed)
 	{
 		const auto modifiers = KeyToggle::CurrentModifiers();
 		if (modifiers == kKeyModShift)
@@ -375,7 +381,11 @@ void OnOverlayContextCreated(OverlaySceneContext*, ImGuiIO& io)
 	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 }
 
-void OnOverlayShutdown(OverlaySceneContext*) {}
+void OnOverlayShutdown(OverlaySceneContext* scene)
+{
+	HydraHookProcessAudioStop(scene->capture);
+	scene->capture = nullptr;
+}
 
 void RenderScene(OverlaySceneContext* scene)
 {

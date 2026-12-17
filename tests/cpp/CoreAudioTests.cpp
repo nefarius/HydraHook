@@ -281,6 +281,15 @@ namespace
 
     void TestLateProcessAudio(IMMDevice* endpoint, WAVEFORMATEX* mix)
     {
+        OSVERSIONINFOW version{};
+        version.dwOSVersionInfoSize = sizeof(version);
+        const auto getVersion = reinterpret_cast<LONG (WINAPI*)(OSVERSIONINFOW*)>(
+            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+        if (getVersion && getVersion(&version) == 0 && version.dwBuildNumber < 20348)
+        {
+            std::printf("SKIP process audio: unsupported Windows build %lu\n", version.dwBuildNumber);
+            return;
+        }
         ComPtr<IAudioClient> client;
         ComPtr<IAudioRenderClient> render;
         if (!CHECK_HR(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
@@ -314,14 +323,16 @@ namespace
         }
         client->Stop();
         HydraHookProcessAudioStop(capture);
-        if (hr == E_NOTIMPL || hr == E_INVALIDARG || hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED))
-            std::printf("SKIP process audio: unsupported activation (0x%08lX)\n", static_cast<DWORD>(hr));
-        else
-            CHECK_AUDIO(hr == S_OK && count > 0 && count <= 512);
+        CHECK_AUDIO(hr == S_OK && count > 0 && count <= 512);
 
         // A caller can also detach before activation completes.
-        if (CHECK_HR(HydraHookProcessAudioStart(&capture)))
+        for (int attempt = 0; attempt < 4; ++attempt)
+        {
+            if (!CHECK_HR(HydraHookProcessAudioStart(&capture)))
+                break;
+            Sleep(attempt);
             HydraHookProcessAudioStop(capture);
+        }
     }
 
     void TestLiveAudio(bool (*waitForRunning)(HMODULE))

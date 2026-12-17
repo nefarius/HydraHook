@@ -25,33 +25,106 @@ inline bool IsOverlayInput(UINT message, LPARAM param)
 		(message >= WM_MOUSEFIRST && message <= WM_MOUSELAST);
 }
 
-// Keep key releases paired across panel toggles (especially Shift+F12).
+inline int OverlayButton(UINT msg, WPARAM wParam, bool* down)
+{
+	*down = false;
+	switch (msg)
+	{
+	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: *down = true; return 0;
+	case WM_LBUTTONUP: return 0;
+	case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: *down = true; return 1;
+	case WM_RBUTTONUP: return 1;
+	case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: *down = true; return 2;
+	case WM_MBUTTONUP: return 2;
+	case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+		*down = true;
+		return GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? 3 : 4;
+	case WM_XBUTTONUP:
+		return GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? 3 : 4;
+	default:
+		return -1;
+	}
+}
+
+// Track legacy and raw presses separately. Focus changes do not imply a
+// release. A new legacy down (without the repeat bit) establishes a new owner.
 class OverlayKeyOwnership
 {
 	enum Owner : uint8_t { Unknown, Game, Overlay };
-	std::atomic<Owner> owners_[256]{};
+	using Slot = std::atomic<Owner>;
+	Slot keys_[256]{}, buttons_[5]{}, rawKeys_[512]{}, rawButtons_[5]{};
+
+	static bool Press(Slot& slot, bool exclusive, bool repeat)
+	{
+		if (!repeat || slot.load() == Unknown)
+			slot.store(exclusive ? Overlay : Game);
+		return exclusive || slot.load() == Overlay;
+	}
+
+	static bool Release(Slot& slot, bool exclusive)
+	{
+		const auto owner = slot.exchange(Unknown);
+		return owner == Overlay || (owner == Unknown && exclusive);
+	}
 
 public:
-	bool Filter(UINT msg, WPARAM key, LPARAM param, bool exclusive)
+	bool FilterRaw(const RAWINPUT& input, bool exclusive)
 	{
-		if (msg == WM_KILLFOCUS)
-			for (auto& owner : owners_)
-				owner.store(Unknown);
+		if (input.header.dwType == RIM_TYPEKEYBOARD)
+		{
+			const auto& key = input.data.keyboard;
+			if (key.VKey >= 256)
+				return exclusive;
+			auto& owner = rawKeys_[key.VKey + ((key.Flags & RI_KEY_E0) ? 256 : 0)];
+			return (key.Flags & RI_KEY_BREAK) ? Release(owner, exclusive) : Press(owner, exclusive, true);
+		}
+		if (input.header.dwType != RIM_TYPEMOUSE)
+			return false;
+		// WM_INPUT is indivisible. A game-owned release takes precedence
+		// over motion or another button change in the same mouse report.
+		const auto flags = input.data.mouse.usButtonFlags;
+		bool forwardRelease = false, suppress = exclusive;
+		for (unsigned i = 0; i < 5; ++i)
+		{
+			if (flags & (RI_MOUSE_BUTTON_1_DOWN << (2 * i)))
+				suppress |= Press(rawButtons_[i], exclusive, false);
+			if (flags & (RI_MOUSE_BUTTON_1_UP << (2 * i)))
+			{
+				const bool owned = Release(rawButtons_[i], exclusive);
+				forwardRelease |= !owned;
+				suppress |= owned;
+			}
+		}
+		return suppress && !forwardRelease;
+	}
+
+	bool Filter(UINT msg, WPARAM key, LPARAM param, bool exclusive, bool* shortcut = nullptr)
+	{
+		if (msg == WM_INPUT)
+		{
+			RAWINPUT input{};
+			UINT size = sizeof(input);
+			const auto copied = ::GetRawInputData(reinterpret_cast<HRAWINPUT>(param), RID_INPUT,
+				&input, &size, sizeof(RAWINPUTHEADER));
+			if (copied == UINT(-1) || copied < sizeof(RAWINPUTHEADER))
+				return exclusive && IsOverlayInput(msg, param);
+			if (shortcut && input.header.dwType == RIM_TYPEKEYBOARD)
+				*shortcut = input.data.keyboard.VKey == VK_F12 && !(input.data.keyboard.Flags & RI_KEY_BREAK);
+			return FilterRaw(input, exclusive);
+		}
+		if (shortcut)
+			*shortcut = msg == WM_KEYDOWN && key == VK_F12 && !(param & (1L << 30));
 		if (key < 256)
 		{
 			if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
-			{
-				auto& owner = owners_[key];
-				if (!(param & (1L << 30)) || owner.load() == Unknown)
-					owner.store(exclusive ? Overlay : Game);
-				return exclusive || owner.load() == Overlay;
-			}
+				return Press(keys_[key], exclusive, (param & (1L << 30)) != 0);
 			if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
-			{
-				const auto owner = owners_[key].exchange(Unknown);
-				return owner == Overlay || (owner == Unknown && exclusive);
-			}
+				return Release(keys_[key], exclusive);
 		}
+		bool down{};
+		const int button = OverlayButton(msg, key, &down);
+		if (button >= 0)
+			return down ? Press(buttons_[button], exclusive, false) : Release(buttons_[button], exclusive);
 		return exclusive && IsOverlayInput(msg, param);
 	}
 };

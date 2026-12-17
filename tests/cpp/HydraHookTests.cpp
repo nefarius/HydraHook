@@ -1050,6 +1050,40 @@ namespace
                   "release a game modifier held when controls opened", __FILE__, __LINE__);
             Check(keys.Filter(WM_KEYDOWN, VK_RETURN, 0, true) && keys.Filter(WM_KEYUP, VK_RETURN, 0, false),
                   "a panel key release stays suppressed after closing", __FILE__, __LINE__);
+            Check(!keys.Filter(WM_LBUTTONDOWN, 0, 0, false) && !keys.Filter(WM_LBUTTONUP, 0, 0, true),
+                  "game mouse release after opening", __FILE__, __LINE__);
+            Check(keys.Filter(WM_XBUTTONDBLCLK, MAKEWPARAM(0, XBUTTON2), 0, true) &&
+                  !keys.Filter(WM_KILLFOCUS, 0, 0, true) &&
+                  keys.Filter(WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), 0, false),
+                  "panel X button release after closing", __FILE__, __LINE__);
+            Check(keys.Filter(WM_KEYDOWN, 'A', 0, true) && !keys.Filter(WM_KILLFOCUS, 0, 0, false) &&
+                  keys.Filter(WM_KEYUP, 'A', 0, false), "focus loss preserves release", __FILE__, __LINE__);
+            RAWINPUT packet{};
+            packet.header.dwType = RIM_TYPEKEYBOARD;
+            packet.data.keyboard.VKey = VK_RETURN;
+            for (const bool panel : {false, true})
+            {
+                packet.data.keyboard.Flags = RI_KEY_E0;
+                Check(keys.FilterRaw(packet, panel) == panel, "raw key down", __FILE__, __LINE__);
+                packet.data.keyboard.Flags |= RI_KEY_BREAK;
+                Check(keys.FilterRaw(packet, !panel) == panel, "raw key release", __FILE__, __LINE__);
+            }
+            packet = {};
+            packet.header.dwType = RIM_TYPEMOUSE;
+            for (const bool panel : {false, true})
+            {
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_5_DOWN;
+                Check(keys.FilterRaw(packet, panel) == panel, "raw button down", __FILE__, __LINE__);
+                packet.data.mouse.usButtonFlags = RI_MOUSE_BUTTON_5_UP;
+                Check(keys.FilterRaw(packet, !panel) == panel, "raw button release", __FILE__, __LINE__);
+            }
+            packet.header.dwType = RIM_TYPEHID;
+            Check(!keys.FilterRaw(packet, true), "preserve raw HID", __FILE__, __LINE__);
+            bool shortcut{};
+            keys.Filter(WM_KEYDOWN, VK_F12, 0, true, &shortcut);
+            Check(shortcut, "panel recovery shortcut", __FILE__, __LINE__);
+            keys.Filter(WM_KEYDOWN, VK_F12, 1L << 30, true, &shortcut);
+            Check(!shortcut, "ignore shortcut repeats", __FILE__, __LINE__);
             Check(IsOverlayInput(WM_KEYDOWN, 0) && IsOverlayInput(WM_KEYUP, 0) &&
                   IsOverlayInput(WM_SYSKEYDOWN, 0) && IsOverlayInput(WM_CHAR, 0) &&
                   IsOverlayInput(WM_LBUTTONUP, 0) && IsOverlayInput(WM_MOUSEMOVE, 0) &&
