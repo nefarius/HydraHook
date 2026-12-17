@@ -31,7 +31,7 @@ struct OverlaySceneContext
 	std::atomic_flag publishing{};
 	StreamSelector published, display;
 	PinnedDsp dsp;
-	std::atomic<uint32_t> selectionGeneration{};
+	std::atomic<uint64_t> selectionGeneration{};
 
 	// Render threads only.
 	std::mutex ui;

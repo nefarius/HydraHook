@@ -160,17 +160,25 @@ namespace audio
 	{
 		std::atomic_flag processing{};
 		StreamSource owner{};
-		uint32_t ownerGeneration{};
+		uint64_t ownerGeneration{};
 		AudioDsp pinned;
 
 		template<uint32_t Capacity>
 		void Process(AudioRingBuffer<Capacity>& ring, bool visualize, StreamSource source,
-			const Format& fmt, unsigned char* data, uint32_t frames, bool silent, Settings fx, uint32_t generation = 0) noexcept
+			const Format& fmt, unsigned char* data, uint32_t frames, bool silent, Settings fx, uint64_t generation = 0) noexcept
 		{
 			// A target change may overlap the previous callback. Use packet-local
 			// state in that case so neither callback waits or shares an envelope.
 			if (!fx.enabled || processing.test_and_set(std::memory_order_acquire))
 			{
+				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
+				return;
+			}
+			// Authorization precedes this guard. A delayed callback must never
+			// replace a newer pin's envelope, even after the guard becomes free.
+			if (generation < ownerGeneration)
+			{
+				processing.clear(std::memory_order_release);
 				AudioDsp{}.Process(ring, fmt, data, frames, silent, fx, source, visualize);
 				return;
 			}

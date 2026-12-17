@@ -81,6 +81,20 @@ namespace
 		sample = .1f;
 		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
 		Require(std::abs(sample - .2f) < .0001f, "Generation alone must reset compression");
+
+		// A paused after authorization. B has already established its envelope
+		// without the telemetry guard when A resumes and publishes its packet.
+		sample = 1.f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
+		fmt.rate = 48000;
+		sample = .1f;
+		dsp.Process(ring, true, first, fmt, data, 1, false, night, 3);
+		Require(ring.Drain(block, &source) == 1 && source == first && std::abs(sample - .2f) < .0001f,
+			"Late packet lost its own DSP or telemetry");
+		fmt.rate = 44100;
+		sample = .1f;
+		dsp.Process(ring, false, second, fmt, data, 1, false, night, 4);
+		Require(std::abs(sample - .0875f) < .0001f, "Late packet displaced the current compressor");
 	}
 
 	void Tracker()
