@@ -192,18 +192,18 @@ namespace
 	// Never retain COM references. Eviction costs precision, not correctness:
 	// every successful initialization and render service replaces its old key,
 	// even when the new format is unknown.
-	template<class Client>
+	template<class Client, class Value = HYDRAHOOK_ARC_FORMAT>
 	struct FormatMap
 	{
 		struct Entry
 		{
 			Client* key{};
-			HYDRAHOOK_ARC_FORMAT value{};
+			Value value{};
 		};
 		std::array<Entry, 128> entries{};
 		size_t next{};
 
-		HYDRAHOOK_ARC_FORMAT* find(Client* key) noexcept
+		Value* find(Client* key) noexcept
 		{
 			for (auto& entry : entries)
 				if (entry.key == key)
@@ -211,7 +211,7 @@ namespace
 			return nullptr;
 		}
 
-		void set(Client* key, const HYDRAHOOK_ARC_FORMAT& value) noexcept
+		void set(Client* key, const Value& value) noexcept
 		{
 			if (auto* existing = find(key))
 				*existing = value;
@@ -224,14 +224,57 @@ namespace
 	FormatMap<IUnknown> clients;
 	FormatMap<IAudioRenderClient> services;
 	HYDRAHOOK_ARC_FORMAT defaultMix{};
-	UINT64 generation = 0;
+	UINT_PTR recoveryBase{};
+	std::atomic<UINT64> generation{};
+
+	struct RecoveredStream
+	{
+		GUID identity;
+		HYDRAHOOK_ARC_FORMAT layout;
+
+		bool Matches(const GUID& id, const HYDRAHOOK_ARC_FORMAT& f) const noexcept
+		{
+			return IsEqualGUID(identity, id) && layout.SampleRate == f.SampleRate &&
+				layout.Channels == f.Channels && layout.ChannelMask == f.ChannelMask &&
+				layout.SampleFormat == f.SampleFormat && layout.BitsPerSample == f.BitsPerSample &&
+				layout.ValidBitsPerSample == f.ValidBitsPerSample && layout.BlockAlign == f.BlockAlign;
+		}
+	};
+	SRWLOCK recoveryLock = SRWLOCK_INIT;
+	FormatMap<IAudioRenderClient, RecoveredStream> recoveredStreams;
+
+	// Caller holds formatLock shared. Re-read the live identity and layout on
+	// both sides of the packet. Only the generation number is ever reused.
+	bool RecoverPacket(IAudioRenderClient* render, HYDRAHOOK_ARC_FORMAT& format) noexcept
+	{
+		GUID id{};
+		HYDRAHOOK_ARC_FORMAT snapshot{};
+		if (!CoreAudioHooking::RecoverLayout(recoveryBase, render, id, snapshot))
+			return false;
+		SrwTryExclusiveLock lock(&recoveryLock);
+		if (!lock)
+			return false;
+		const auto* entry = recoveredStreams.find(render);
+		if (entry && entry->Matches(id, snapshot))
+			snapshot.StreamId = entry->layout.StreamId;
+		else
+		{
+			snapshot.StreamId = ++generation;
+			recoveredStreams.set(render, {id, snapshot});
+		}
+		snapshot.PacketId = CoreAudioHooking::current.id;
+		format = snapshot;
+		return true;
+	}
 }
 
-void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix) noexcept
+void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix, UINT_PTR audioSes) noexcept
 {
 	SrwExclusiveLock lock(&formatLock);
 	clients = {};
 	services = {};
+	recoveredStreams = {};
+	recoveryBase = audioSes;
 	defaultMix = mix;
 }
 
@@ -261,7 +304,7 @@ void CoreAudioHooking::RecordService(IUnknown* client, IAudioRenderClient* rende
 	services.set(render, format ? *format : HYDRAHOOK_ARC_FORMAT{});
 }
 
-bool CoreAudioHooking::LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FORMAT& format) noexcept
+bool CoreAudioHooking::LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FORMAT& format, BOOL* recovered) noexcept
 {
 	SrwTrySharedLock lock(&formatLock);
 	if (!lock)
@@ -273,6 +316,9 @@ bool CoreAudioHooking::LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FO
 		if (current.client == render)
 			format.PacketId = current.id;
 	}
+	else if (recovered && recoveryBase && render && current.client == render && current.id &&
+	         (!stream || !stream->StreamId) && RecoverPacket(render, format))
+		*recovered = TRUE;
 	else if (defaultMix.SampleFormat != HydraHookArcUnknown)
 		format = defaultMix;
 	else

@@ -29,7 +29,7 @@ API-Hooking and rendering framework for DirectX-based games.
 - **Performance-focused** — Lock-free hot path for hook callbacks (atomic counters only; no mutex, no kernel transition). Shutdown uses loader-lock-safe `remove_nothrow` to avoid deadlocks during process exit. See [Present-path performance](docs/performance.md) for benchmark results and guidance on reducing work in render callbacks.
 
 - **No external dependencies at runtime** — Everything needed is statically linked in. Just drop the DLL into the target process; no redistributables or runtime packages required.
-- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
+- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. The Audio sample uses `HydraHookEngineGetARCFormatWithRecovery` by default to recognize already-running shared streams on verified x64 AudioSes builds. Unknown builds retain the read-only mix for those streams. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
 
 ## Supported platforms
 
@@ -68,7 +68,7 @@ Dependencies (`spdlog`, `detours`, `imgui`, `directxtk`, `opencv4`) are declared
 
 ### Tests
 
-`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. CI checks all four process audio exports on x86 and x64. On Windows build 20348 or later the process-loopback smoke test starts a silent render client before capture and checks early stop. A Windows thread that releases an activation handler can keep the DLL mapped until that thread exits. Activation and initialization errors fail the test. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
+`HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. CI checks the recovery query and all four process audio exports on x86 and x64. On a supported x64 machine with playback available, `HydraHookTests.exe --verify-arc-recovery` starts three shared streams before installing hooks and verifies the recovered layouts without changing devices. On Windows build 20348 or later the process-loopback smoke test starts a silent render client before capture and checks early stop. A Windows thread that releases an activation handler can keep the DLL mapped until that thread exits. Activation and initialization errors fail the test. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
 
 `Release_LIB` builds the C++ tests for the selected platform. Executables are written to `bin\x64` or `bin\x86`:
 
@@ -109,7 +109,7 @@ Signed x86 and x64 archives are published on [GitHub Releases](https://github.co
 
 For a ready-to-use FPS counter, build the [HydraHook-FPS sample](samples/HydraHook-FPS/).
 
-For an FFT spectrum, stereo meters and optional in-place DSP, see [HydraHook-Audio](samples/HydraHook-Audio/). The ImGui samples job builds and stages `HydraHook-Audio.dll` for both release archives. On Windows build 20348 or later, the sample can visualize already-running audio using the read-only process mix. Call `HydraHookProcessAudioRequestStop` to cancel capture during a read, then `HydraHookProcessAudioStop` after the reader finishes. In-place DSP requires a verified individual stream. See [process audio capture](src/HydraHook/README.md#process-audio-capture).
+For an FFT spectrum, stereo meters and optional in-place DSP, see [HydraHook-Audio](samples/HydraHook-Audio/). The ImGui samples job builds and stages `HydraHook-Audio.dll` for both release archives. On Windows build 20348 or later, the read-only process mix remains available for visualization when direct stream recovery is unavailable. Call `HydraHookProcessAudioRequestStop` to cancel capture during a read, then `HydraHookProcessAudioStop` after the reader finishes. In-place DSP requires a verified individual stream. See [process audio capture](src/HydraHook/README.md#process-audio-capture).
 
 Buffer callbacks remain available if optional format tracking fails. Before using a borrowed pointer, require an exact format and matching nonzero `StreamId` and `PacketId` across post-`GetBuffer` and pre-`ReleaseBuffer`.
 

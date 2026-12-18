@@ -255,6 +255,7 @@ jobs:
             'HydraHookD3D12ReadbackDestroy',
             'HydraHookEngineSetARCEventCallbacks',
             'HydraHookEngineGetARCFormat',
+            'HydraHookEngineGetARCFormatWithRecovery',
             'HydraHookEngineGetARCCallResult',
             'HydraHookProcessAudioStart',
             'HydraHookProcessAudioRead',

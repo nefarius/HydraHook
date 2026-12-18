@@ -94,7 +94,8 @@ namespace
 			return;
 		HYDRAHOOK_ARC_FORMAT f;
 		HYDRAHOOK_ARC_FORMAT_INIT(&f);
-		const bool known = HydraHookEngineGetARCFormat(client, &f) != FALSE;
+		BOOL recovered{};
+		const bool known = HydraHookEngineGetARCFormatWithRecovery(client, &f, &recovered) != FALSE;
 		if (known && !f.IsExact)
 			scene->fallback.store(Badge(f));
 		const bool exact = known && f.IsExact && f.StreamId && f.PacketId;
@@ -111,7 +112,8 @@ namespace
 			return;
 		HYDRAHOOK_ARC_FORMAT f;
 		HYDRAHOOK_ARC_FORMAT_INIT(&f);
-		const bool exact = HydraHookEngineGetARCFormat(client, &f) && f.IsExact && f.StreamId;
+		BOOL recovered{};
+		const bool exact = HydraHookEngineGetARCFormatWithRecovery(client, &f, &recovered) && f.IsExact && f.StreamId && f.PacketId;
 		auto* data = scene->tracker.Take(client, exact ? f.StreamId : 0, f.PacketId, frames);
 		if (!exact || !data || (flags & ~static_cast<DWORD>(AUDCLNT_BUFFERFLAGS_SILENT)))
 			return;
@@ -134,7 +136,7 @@ namespace
 		settings.enabled = settings.enabled && manual == f.StreamId && scene->dspTarget.load() == f.StreamId &&
 			generation == scene->params.generation.load();
 		if (selected || settings.enabled)
-			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f)}, fmt, data, frames, silent, settings, generation);
+			scene->dsp.Process(scene->ring, selected, {f.StreamId, Badge(f), recovered != FALSE}, fmt, data, frames, silent, settings, generation);
 		if (!meter)
 			return;
 		if (selected)
@@ -470,7 +472,7 @@ void RenderScene(OverlaySceneContext* scene)
 		else
 			ImGui::TextDisabled("Waiting for a supported WASAPI stream");
 		if (!scene->usingMix && badge.exact)
-			ImGui::TextDisabled("Metering #%llu", scene->rendered.id);
+			ImGui::TextDisabled("Metering #%llu%s", scene->rendered.id, scene->rendered.recovered ? " (recovered)" : "");
 		const auto target = scene->manual.load();
 		if (target && (scene->usingMix || !badge.exact || target != scene->rendered.id))
 			ImGui::TextDisabled("Waiting for stream #%llu", target);

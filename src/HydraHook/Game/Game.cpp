@@ -1964,7 +1964,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			CoreAudioHooking::ProbeScope suppress;
 			const CoreAudioHooking::AudioRenderClientHook arc;
-			CoreAudioHooking::ResetFormats(arc.mix);
+			CoreAudioHooking::ResetFormats(arc.mix, CoreAudioHooking::IdentifyAudioSes(arc.getBuffer, arc.releaseBuffer));
 			// Existing consumers must still receive packets if optional format
 			// tracking fails. Install GetService last so partial tracking can
 			// never publish an exact render format.

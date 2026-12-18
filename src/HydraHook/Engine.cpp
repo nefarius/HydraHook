@@ -983,6 +983,15 @@ HYDRAHOOK_API BOOL HydraHookEngineGetARCFormat(IAudioRenderClient* Client, PHYDR
 	return Format && Format->Size >= sizeof(*Format) && CoreAudioHooking::LookupFormat(Client, *Format);
 }
 
+HYDRAHOOK_API BOOL HydraHookEngineGetARCFormatWithRecovery(
+	IAudioRenderClient* Client, PHYDRAHOOK_ARC_FORMAT Format, BOOL* Recovered)
+{
+	if (!Recovered)
+		return FALSE;
+	*Recovered = FALSE;
+	return Format && Format->Size >= sizeof(*Format) && CoreAudioHooking::LookupFormat(Client, *Format, Recovered);
+}
+
 #endif
 
 void HydraHookLoggingEnableAsync()

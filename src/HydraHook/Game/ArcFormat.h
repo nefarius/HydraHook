@@ -76,9 +76,14 @@ namespace CoreAudioHooking
 		ProbeScope& operator=(const ProbeScope&) = delete;
 	};
 
-	void ResetFormats(HYDRAHOOK_ARC_FORMAT mix = {}) noexcept;
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+	bool MatchesAudioSes(const BYTE* image, DWORD size, UINT_PTR get, UINT_PTR release) noexcept;
+#endif
+	UINT_PTR IdentifyAudioSes(UINT_PTR get, UINT_PTR release) noexcept;
+	bool RecoverLayout(UINT_PTR base, IAudioRenderClient* render, GUID& identity, HYDRAHOOK_ARC_FORMAT& format) noexcept;
+	void ResetFormats(HYDRAHOOK_ARC_FORMAT mix = {}, UINT_PTR audioSes = 0) noexcept;
 	void RecordInitialization(IUnknown* client, const WAVEFORMATEX* wave,
 	                          AUDCLNT_SHAREMODE mode, DWORD flags) noexcept;
 	void RecordService(IUnknown* client, IAudioRenderClient* render) noexcept;
-	bool LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FORMAT& format) noexcept;
+	bool LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FORMAT& format, BOOL* recovered = nullptr) noexcept;
 }

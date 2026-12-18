@@ -2303,11 +2303,20 @@ static void TestD3D12ResizeQueues(const hydrahook::dxgi::CatalogEntry* candidate
         checkRgb(DXGI_FORMAT_R16G16B16A16_FLOAT, 8, halfBytes, 1, 1, halfExpected);
     }
 
-int RunCoreAudioTests(bool (*waitForRunning)(HMODULE));
+int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery);
+
+static bool WaitForAudioHooks(HMODULE host)
+{
+    HydraHookIpcStatus status{};
+    return WaitForEngineIpc(host, HydraHookIpcStateRunning, &status, 10000);
+}
+
 void RunAudioDspTests();
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--verify-arc-recovery") == 0)
+        return RunCoreAudioTests(WaitForAudioHooks, true) == 0 ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--d3d12-resize-queues") == 0)
     {
         TestD3D12ResizeQueues();
@@ -2342,7 +2351,7 @@ int main(int argc, char** argv)
     if (argc != 1)
     {
         std::fputs(
-            "Usage: HydraHookTests.exe [--d3d12-resize-queues | --verify-dxgi-catalog <file> | "
+            "Usage: HydraHookTests.exe [--verify-arc-recovery | --d3d12-resize-queues | --verify-dxgi-catalog <file> | "
             "--check-unsigned-dxgi-catalog <file> | --check-signed-dxgi-catalog <candidate> <signed>]\n", stderr);
         return 2;
     }
@@ -2375,11 +2384,7 @@ int main(int argc, char** argv)
     TestThreadQuitOptOut();
     TestEngineIpcLifecycle();
     RunAudioDspTests();
-    g_failures += RunCoreAudioTests([](HMODULE host)
-    {
-        HydraHookIpcStatus status{};
-        return WaitForEngineIpc(host, HydraHookIpcStateRunning, &status, 10000);
-    });
+    g_failures += RunCoreAudioTests(WaitForAudioHooks, false);
 
     if (g_failures != 0)
     {
