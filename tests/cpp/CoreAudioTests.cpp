@@ -9,6 +9,7 @@
 #include "Game/ArcFormat.h"
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <thread>
 
@@ -16,6 +17,7 @@ namespace
 {
     using Microsoft::WRL::ComPtr;
     int failures = 0;
+    bool recoveryVerified = false;
 
     bool Check(bool passed, const char* expression, int line, HRESULT hr = S_OK)
     {
@@ -158,6 +160,98 @@ namespace
         CHECK_AUDIO(!HydraHookEngineGetARCFormat(render, &format));
     }
 
+    void TestRecovery()
+    {
+        using namespace CoreAudioHooking;
+        HYDRAHOOK_ARC_FORMAT f{}, mix{};
+        BOOL recovered = TRUE;
+        CHECK_AUDIO(!HydraHookEngineGetARCFormatWithRecovery(nullptr, &f, &recovered) && !recovered);
+        HYDRAHOOK_ARC_FORMAT_INIT(&f);
+        CHECK_AUDIO(!HydraHookEngineGetARCFormatWithRecovery(nullptr, &f, nullptr));
+        const auto stereo = Stereo(WAVE_FORMAT_IEEE_FLOAT, 32);
+        CHECK_AUDIO(ParseArcFormat(&stereo, mix));
+
+        // Model the tested x64 ABI without requiring any particular Windows build.
+        UINT_PTR service[20]{};
+        auto* render = reinterpret_cast<IAudioRenderClient*>(service);
+        PacketScope packet({render, 43});
+        ResetFormats(mix);
+        auto lookup = [&] { return HydraHookEngineGetARCFormatWithRecovery(render, &f, &recovered); };
+        auto fallback = [&] { return lookup() && !recovered && !f.IsExact && !f.PacketId && !f.StreamId; };
+        CHECK_AUDIO(fallback());
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        UINT_PTR parent[68]{};
+        constexpr DWORD imageSize = 0x1b4000;
+        auto image = std::make_unique<BYTE[]>(imageSize);
+        const auto base = reinterpret_cast<UINT_PTR>(image.get());
+        const auto get = base + 0x66220, release = base + 0x11260;
+        auto matches = [&] { return MatchesAudioSes(image.get(), imageSize, get, release); };
+        CHECK_AUDIO(!matches());
+        const BYTE rsds[] = {'R','S','D','S',0x8d,0x74,0x19,0xab,0x2e,0xbc,0x33,0xd4,
+                             0x34,0x95,0xfe,0x70,0x08,0x74,0x42,0x4e,1,0,0,0};
+        std::memcpy(image.get() + 0x16fd60, rsds, sizeof(rsds));
+        CHECK_AUDIO(matches());
+        CHECK_AUDIO(!MatchesAudioSes(image.get(), imageSize, release, get));
+        CHECK_AUDIO(!MatchesAudioSes(image.get(), imageSize - 1, get, release));
+        ++image[0x16fd60 + 20];
+        CHECK_AUDIO(!matches());
+        --image[0x16fd60 + 20];
+
+        WAVEFORMATEXTENSIBLE wave{};
+        wave.Format = Stereo(WAVE_FORMAT_EXTENSIBLE, 32);
+        wave.Format.cbSize = 22;
+        wave.Samples.wValidBitsPerSample = 24;
+        wave.dwChannelMask = 3;
+        wave.SubFormat = GUID{STATIC_KSDATAFORMAT_SUBTYPE_PCM};
+        service[0] = base + 0x12a6c0;
+        service[0x70 / 8] = reinterpret_cast<UINT_PTR>(parent);
+        service[0x90 / 8] = reinterpret_cast<UINT_PTR>(&wave);
+        parent[0] = base + 0x12a2f8;
+        parent[1] = base + 0x12a3a0;
+        parent[0x210 / 8] = 123;
+        std::memcpy(image.get() + 0x12a6c0 + 24, &get, sizeof(get));
+        std::memcpy(image.get() + 0x12a6c0 + 32, &release, sizeof(release));
+        CHECK_AUDIO(fallback()); // unknown build, even with plausible objects
+        ResetFormats(mix, base);
+        CHECK_AUDIO(HydraHookEngineGetARCFormat(render, &f) && !f.IsExact);
+        {
+            PacketScope outside(Packet{});
+            CHECK_AUDIO(fallback());
+        }
+        CHECK_AUDIO(lookup() && recovered && f.IsExact && f.PacketId == 43 && f.StreamId &&
+                    f.SampleFormat == HydraHookArcPcm32 && f.ValidBitsPerSample == 24 && !f.StreamFlags);
+        const auto first = f.StreamId;
+        CHECK_AUDIO(lookup() && f.StreamId == first);
+        ++parent[0x210 / 8];
+        CHECK_AUDIO(lookup() && recovered && f.StreamId != first);
+        const auto second = f.StreamId;
+        wave.Samples.wValidBitsPerSample = 32;
+        wave.SubFormat = GUID{STATIC_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT};
+        CHECK_AUDIO(lookup() && recovered && f.StreamId != second && f.SampleFormat == HydraHookArcFloat32);
+        wave.Format.nBlockAlign = 4;
+        CHECK_AUDIO(fallback());
+        wave.Format.nBlockAlign = 8;
+        parent[0x1e0 / 8] = AUDCLNT_SHAREMODE_EXCLUSIVE;
+        CHECK_AUDIO(fallback());
+        parent[0x1e0 / 8] = 0;
+        parent[0x210 / 8] = 0;
+        CHECK_AUDIO(fallback());
+        parent[0x210 / 8] = 123;
+        ++service[0];
+        CHECK_AUDIO(fallback());
+        --service[0];
+        const auto unsupported = Stereo(WAVE_FORMAT_IEEE_FLOAT, 64);
+        RecordInitialization(render, &unsupported, AUDCLNT_SHAREMODE_SHARED, 0);
+        RecordService(render, render);
+        CHECK_AUDIO(fallback());
+#endif
+        RecordInitialization(render, &stereo, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_NOPERSIST);
+        RecordService(render, render);
+        CHECK_AUDIO(lookup() && !recovered && f.IsExact && f.StreamFlags == AUDCLNT_STREAMFLAGS_NOPERSIST);
+        ResetFormats();
+        CHECK_AUDIO(!lookup() && !recovered);
+    }
+
     void TestCallResult()
     {
         HYDRAHOOK_EVT_POST_EXTENSION outer{}, inner{};
@@ -194,6 +288,19 @@ namespace
     thread_local Observation got, released;
     thread_local UINT64 acquiredId{}, releasingId{};
 
+    struct Layout
+    {
+        HYDRAHOOK_ARC_FORMAT format{};
+        BOOL recovered{};
+
+        void Observe(IAudioRenderClient* client)
+        {
+            HYDRAHOOK_ARC_FORMAT_INIT(&format);
+            CHECK_AUDIO(HydraHookEngineGetARCFormatWithRecovery(client, &format, &recovered));
+        }
+    };
+    thread_local Layout afterGet, beforeRelease;
+
     UINT64 PacketId(IAudioRenderClient* client)
     {
         HYDRAHOOK_ARC_FORMAT format;
@@ -206,11 +313,13 @@ namespace
         got = {client, frames};
         got.available = HydraHookEngineGetARCCallResult(post, &got.result);
         acquiredId = PacketId(client);
+        afterGet.Observe(client);
     }
 
     void PreRelease(IAudioRenderClient* client, UINT32, DWORD, PHYDRAHOOK_EVT_PRE_EXTENSION)
     {
         releasingId = PacketId(client);
+        beforeRelease.Observe(client);
     }
 
     void PostRelease(IAudioRenderClient* client, UINT32 frames, DWORD flags, PHYDRAHOOK_EVT_POST_EXTENSION post)
@@ -261,6 +370,8 @@ namespace
             return;
         const HRESULT release = render->ReleaseBuffer(1, AUDCLNT_BUFFERFLAGS_SILENT);
         CHECK_HR(release);
+        CHECK_AUDIO(!afterGet.recovered && !beforeRelease.recovered &&
+                    afterGet.format.StreamId == format.StreamId && beforeRelease.format.StreamId == format.StreamId);
         CHECK_AUDIO(acquiredId && acquiredId == releasingId && !PacketId(render.Get()));
         CHECK_AUDIO(got.client == render.Get() && got.frames == 1 && got.available && got.result == get);
         CHECK_AUDIO(released.client == render.Get() && released.frames == 1);
@@ -345,7 +456,58 @@ namespace
         }
     }
 
-    void TestLiveAudio(bool (*waitForRunning)(HMODULE))
+    struct EarlyStream
+    {
+        ComPtr<IAudioClient> client;
+        ComPtr<IAudioRenderClient> render;
+        WAVEFORMATEX requested{};
+        UINT64 generation{};
+
+        bool Start(IMMDevice* device, WAVEFORMATEX wave)
+        {
+            requested = wave;
+            constexpr DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            if (!CHECK_HR(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                           reinterpret_cast<void**>(client.GetAddressOf()))) ||
+                !CHECK_HR(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1000000, 0, &requested, nullptr)) ||
+                !CHECK_HR(client->GetService(IID_PPV_ARGS(&render))))
+                return false;
+            BYTE* bytes{};
+            return CHECK_HR(render->GetBuffer(48, &bytes)) &&
+                   CHECK_HR(render->ReleaseBuffer(48, AUDCLNT_BUFFERFLAGS_SILENT)) && CHECK_HR(client->Start());
+        }
+
+        void CheckPacket()
+        {
+            BYTE* bytes{};
+            if (!CHECK_HR(render->GetBuffer(48, &bytes)))
+                return;
+            CHECK_HR(render->ReleaseBuffer(48, AUDCLNT_BUFFERFLAGS_SILENT));
+            CHECK_AUDIO(got.client == render.Get() && released.client == render.Get());
+            CHECK_AUDIO(!acquiredId && !releasingId); // legacy API
+            HYDRAHOOK_ARC_FORMAT expected{};
+            CHECK_AUDIO(ParseArcFormat(&requested, expected));
+            const auto& f = afterGet.format;
+            CHECK_AUDIO(afterGet.recovered && beforeRelease.recovered);
+            CHECK_AUDIO(f.StreamId && f.StreamId == beforeRelease.format.StreamId);
+            CHECK_AUDIO(f.PacketId && f.PacketId == beforeRelease.format.PacketId);
+            CHECK_AUDIO(!generation || f.StreamId == generation);
+            generation = f.StreamId;
+            for (const auto& observed : {afterGet.format, beforeRelease.format})
+            {
+                CHECK_AUDIO(observed.IsExact && observed.SampleFormat == expected.SampleFormat &&
+                            observed.SampleRate == expected.SampleRate && observed.Channels == expected.Channels &&
+                            observed.BlockAlign == expected.BlockAlign && observed.BitsPerSample == expected.BitsPerSample &&
+                            observed.ValidBitsPerSample == expected.ValidBitsPerSample &&
+                            observed.ChannelMask == (expected.Channels == 1 ? 4u : 3u) &&
+                            observed.ShareMode == AUDCLNT_SHAREMODE_SHARED && !observed.StreamFlags);
+            }
+        }
+
+        ~EarlyStream() { if (client) client->Stop(); }
+    };
+
+    void TestLiveAudio(bool (*waitForRunning)(HMODULE), bool verifyRecovery)
     {
         ComPtr<IMMDeviceEnumerator> enumerator;
         ComPtr<IMMDevice> endpoint;
@@ -363,7 +525,17 @@ namespace
         if (!EndpointAvailable(hr) || !CHECK_AUDIO(mix != nullptr))
             return;
 
-        TestLateProcessAudio(endpoint.Get(), mix.get());
+        EarlyStream early[3];
+        if (verifyRecovery)
+        {
+            const WAVEFORMATEX mono{WAVE_FORMAT_PCM, 1, 44100, 88200, 2, 16, 0};
+            if (!early[0].Start(endpoint.Get(), mono) ||
+                !early[1].Start(endpoint.Get(), Stereo(WAVE_FORMAT_IEEE_FLOAT, 32)) ||
+                !early[2].Start(endpoint.Get(), Stereo(WAVE_FORMAT_PCM, 32)))
+                return;
+        }
+        else
+            TestLateProcessAudio(endpoint.Get(), mix.get());
         const HMODULE host = GetModuleHandleW(nullptr);
         HYDRAHOOK_ENGINE_CONFIG config;
         HYDRAHOOK_ENGINE_CONFIG_INIT(&config);
@@ -383,6 +555,22 @@ namespace
             callbacks.EvtHydraHookARCPreReleaseBuffer = PreRelease;
             callbacks.EvtHydraHookARCPostReleaseBuffer = PostRelease;
             HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
+            if (verifyRecovery)
+            {
+                for (int pass = 0; pass < 8; ++pass)
+                {
+                    for (auto& stream : early)
+                        stream.CheckPacket();
+                    Sleep(5);
+                }
+                CHECK_AUDIO(early[0].generation != early[1].generation &&
+                            early[0].generation != early[2].generation &&
+                            early[1].generation != early[2].generation);
+                std::printf("Late WASAPI generations (mono PCM16, stereo float32, stereo PCM32): %llu %llu %llu\n",
+                            early[0].generation, early[1].generation, early[2].generation);
+                if (!failures)
+                    recoveryVerified = true;
+            }
             ExerciseStream(client.Get(), mix.get(), render);
         }
         CHECK_AUDIO(HydraHookEngineUnhook(engine) == HYDRAHOOK_ERROR_NONE);
@@ -393,7 +581,7 @@ namespace
     }
 }
 
-int RunCoreAudioTests(bool (*waitForRunning)(HMODULE))
+int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery)
 {
     UINT32 count = 42;
     CHECK_AUDIO(HydraHookProcessAudioStart(nullptr) == E_POINTER);
@@ -402,10 +590,12 @@ int RunCoreAudioTests(bool (*waitForRunning)(HMODULE))
     HydraHookProcessAudioStop(nullptr);
     TestFormats();
     TestFormatLookup();
+    TestRecovery();
     TestCallResult();
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (hr == RPC_E_CHANGED_MODE || CHECK_HR(hr))
-        TestLiveAudio(waitForRunning);
+        TestLiveAudio(waitForRunning, verifyRecovery);
+    CHECK_AUDIO(!verifyRecovery || recoveryVerified);
     if (SUCCEEDED(hr))
         CoUninitialize();
     return failures;

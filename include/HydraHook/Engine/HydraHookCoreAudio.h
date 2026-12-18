@@ -62,7 +62,7 @@ typedef struct _HYDRAHOOK_ARC_FORMAT
     UINT32 ChannelMask;                   /**< Speaker positions, zero if unspecified. */
     HYDRAHOOK_ARC_SAMPLE_FORMAT SampleFormat; /**< Sample encoding. */
     AUDCLNT_SHAREMODE ShareMode;           /**< WASAPI sharing mode for exact streams. */
-    UINT32 StreamFlags;                   /**< Initialization flags for exact streams. */
+    UINT32 StreamFlags;                   /**< Original initialization flags, zero when recovered (unavailable). */
     BOOL IsExact;                         /**< FALSE forbids using this layout to access buffers. */
     UINT64 StreamId;                      /**< Stream generation, zero for fallback. */
     UINT64 PacketId;                      /**< Nonzero only during a tracked post-GetBuffer or matching pre-ReleaseBuffer. */
@@ -132,6 +132,19 @@ HYDRAHOOK_API BOOL HydraHookEngineGetARCCallResult(
  */
 HYDRAHOOK_API BOOL HydraHookEngineGetARCFormat(
     _In_opt_ IAudioRenderClient* Client, _Inout_ PHYDRAHOOK_ARC_FORMAT Format);
+
+/** Like HydraHookEngineGetARCFormat, with opt-in layout recovery for streams
+ * already running at hook time. Tracked initialization records take priority.
+ * Recovery is limited to a supported AudioSes implementation and the current
+ * packet's post-GetBuffer or pre-ReleaseBuffer callback. If Recovered is TRUE,
+ * the exact layout describes the live samples, ShareMode is shared, and the
+ * original StreamFlags are unavailable (reported as zero). The descriptor may
+ * have been normalized to WAVEFORMATEXTENSIBLE. Require IsExact and matching
+ * nonzero StreamId and PacketId at both callbacks before using sample data.
+ * On an unsupported build the normal display-only fallback still applies.
+ */
+HYDRAHOOK_API BOOL HydraHookEngineGetARCFormatWithRecovery(
+    _In_opt_ IAudioRenderClient* Client, _Inout_ PHYDRAHOOK_ARC_FORMAT Format, _Out_ BOOL* Recovered);
 #endif
 #ifdef __cplusplus
 }

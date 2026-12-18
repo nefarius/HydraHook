@@ -25,6 +25,7 @@ namespace audio
 	{
 		uint64_t id{};
 		StreamBadge badge{};
+		bool recovered{};
 		bool operator==(const StreamSource&) const = default;
 	};
 
