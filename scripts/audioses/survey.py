@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -98,7 +99,9 @@ def summarize(rows):
 
 
 def survey(cache, include_alternates):
-    index = load_index(cache / INDEX)
+    # A collector can replace the index while the survey is running.
+    snapshot = (cache / INDEX).read_bytes()
+    index = load_index(io.BytesIO(snapshot))
     keys = {lookup_key(i) for i in index.values()} - {None}
     digests = set(index)
     if include_alternates:
@@ -119,7 +122,7 @@ def survey(cache, include_alternates):
         except INPUT_ERRORS as exc:
             row.update(status="unresolved", reason=str(exc))
     return {
-        "index_sha256": hashlib.sha256((cache / INDEX).read_bytes()).hexdigest(),
+        "index_sha256": hashlib.sha256(snapshot).hexdigest(),
         "indexed": len(index),
         "groups": summarize(rows),
         "rows": rows,

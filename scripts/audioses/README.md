@@ -20,15 +20,42 @@ python scripts/audioses/survey.py /tmp/audioses-cache --json exact.json
 python scripts/audioses/survey.py /tmp/audioses-cache --include-alternates --json expanded.json
 ```
 
-The collector saves the [Winbindex snapshot](https://winbindex.m417z.com/data/by_filename_compressed/audioses.dll.json.gz) as `audioses.json.gz`. It requests one DLL per distinct timestamp and image size from the [Microsoft symbol server](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols), then requests the public PDB identified by that image. Run it again to resume. Use a fresh cache for a new index. You can also supply your own pairs in `<cache>/<lowercase DLL SHA-256>/AudioSes.dll` and `audioses.pdb` beside each other.
+### Cache layout
 
-Several signed file revisions can have the same lookup key. The collector stores each download under its actual hash. The default report counts only exact index matches. `--include-alternates` adds unindexed images that share an indexed key, using each image's own file version. They never fill missing index rows. The JSON includes the snapshot hash, per-image sources, CodeView identities, PDB hashes, evidence and unresolved reasons. A successful command can have incomplete coverage. The survey exits nonzero when it finds no groups.
+- The collector saves the [Winbindex snapshot](https://winbindex.m417z.com/data/by_filename_compressed/audioses.dll.json.gz) as `<cache>/audioses.json.gz`.
+- For each distinct timestamp and image size, it requests one DLL from the [Microsoft symbol server](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols), then the public PDB identified by that DLL.
+- Each pair goes in `<cache>/<lowercase DLL SHA-256>/` as `AudioSes.dll` and `audioses.pdb`. You can supply your own pairs in the same layout.
+- Rerun the collector to resume. Use a fresh cache for a new index.
+
+### Alternate revisions
+
+- Several signed revisions can share a lookup key. The collector stores each DLL under its actual hash.
+- The default report counts only exact index matches.
+- `--include-alternates` adds unindexed images that share an indexed key. Each uses its own file version and leaves missing index rows unresolved.
+
+### Output and exit status
+
+- The JSON records the SHA-256 of the compressed snapshot used for the survey, per-image sources, CodeView identities, PDB hashes, evidence and reasons for unresolved rows.
+- The survey exits nonzero if it finds no groups. Check unresolved rows even when the command succeeds.
 
 ## How to read the results
 
-The reader checks the PE architecture and CodeView record, PDB GUID and age, public render methods and their consecutive slots in read-only data. It checks the render vtable symbol when present. It bounds decoding with x64 runtime function entries, including contiguous [chained unwind regions](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64). It traces register copies and loads from the render interface, discarding conflicting paths at control-flow joins.
+### Checks performed
 
-For both buffer methods, the tool looks for a format pointer used to multiply the frame count by a word at the position of `WAVEFORMATEX::nBlockAlign`. It also looks for a common parent and 32-bit comparison consistent with exclusive mode, with a literal one in at least one method. A 16-byte load from that parent immediately before the activity-control call suggests the client activity ID. These are compiler-dependent clues. Static analysis cannot establish storage lifetime, sharing semantics or identity stability.
+- Validate the PE architecture and CodeView record, then match the PDB GUID and age.
+- Locate the public render methods and check their consecutive slots in read-only data. Cross-check the render vtable symbol when present.
+- Bound decoding with x64 runtime function entries, including contiguous [chained unwind regions](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64).
+- Trace register copies and loads from the render interface. Discard conflicting paths at control-flow joins.
+
+### Field heuristics
+
+- **Format pointer** — Both buffer methods multiply the frame count by a word at the position of `WAVEFORMATEX::nBlockAlign`.
+- **Parent and share mode** — Both methods compare the same 32-bit field on a common parent. At least one compares it to the literal value one, consistent with exclusive mode.
+- **Activity ID** — A 16-byte load from that parent immediately before the activity-control call suggests the client activity ID.
+
+These clues depend on the compiler. Static analysis cannot establish storage lifetime, sharing semantics or identity stability.
+
+### Result labels
 
 - **Candidate** means both methods agree on all four field positions.
 - **Partial** means the activity field could not be established in either method. This leaves stream identity unverified.

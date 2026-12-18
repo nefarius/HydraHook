@@ -1,6 +1,7 @@
 """Offline tests using synthetic records. No Windows installation or downloads."""
 
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -13,7 +14,7 @@ from iced_x86 import Decoder
 
 import fetch
 from layout import Layout, analyze, combine, evidence
-from survey import DLL, INDEX, summarize, survey
+from survey import DLL, INDEX, load_index, summarize, survey
 from symbols import method, publics
 
 
@@ -104,6 +105,25 @@ class SymbolTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_digest_follows_parsed_snapshot_when_collector_replaces_index(self):
+        record = {"fileInfo": {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}}
+        original = gzip.compress(json.dumps({"a" * 64: record}).encode())
+        replacement = gzip.compress(json.dumps({"b" * 64: record}).encode())
+        with tempfile.TemporaryDirectory() as root:
+            cache = Path(root)
+            (cache / INDEX).write_bytes(original)
+
+            def replace_after_parsing(source):
+                index = load_index(source)
+                fetch.store(cache / INDEX, replacement)
+                return index
+
+            with patch("survey.load_index", side_effect=replace_after_parsing):
+                report = survey(cache, False)
+            self.assertEqual((cache / INDEX).read_bytes(), replacement)
+            self.assertEqual([r["sha256"] for r in report["rows"]], ["a" * 64])
+            self.assertEqual(report["index_sha256"], hashlib.sha256(original).hexdigest())
+
     def test_group_by_fields_independently_of_build_and_symbols(self):
         first = dict(fields={"share_mode": 24, "activity": 32}, version="10.0.19041.1",
                      source="indexed", named_tables=[])
