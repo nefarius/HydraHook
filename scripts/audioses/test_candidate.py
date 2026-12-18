@@ -1,6 +1,7 @@
 """Generate descriptors from synthetic evidence without downloading binaries."""
 
 from types import SimpleNamespace
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -20,10 +21,15 @@ class CandidateTests(unittest.TestCase):
         self.tables = {"render": {512}, "inspectable": {768}, "client": {896}}
         self.layout = Layout(16, 24, 48, 64)
 
-    def generate(self):
+    def generate(self, payload=False):
         with (patch("candidate.analyze_build", return_value=(self.layout, [64, 128], 512)),
                 patch("candidate.table_symbols", return_value=self.tables)):
-            return descriptor(self.pe, "0" * 32 + "1", {})
+            return descriptor(self.pe, "0" * 32 + "1", {}, payload=payload)
+
+    def test_catalog_wire_format(self):
+        data = bytes.fromhex(self.generate(payload=True))
+        self.assertEqual(struct.unpack("<4sII24s9I", data),
+                         (b"HHA1", 4096, 256, self.cv, 64, 128, 512, 768, 896, 16, 24, 48, 64))
 
     def test_build_identity_and_field_order(self):
         entry = self.generate()

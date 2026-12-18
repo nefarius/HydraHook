@@ -84,6 +84,39 @@ using namespace HydraHook::Core::Exceptions;
 
 thread_local bool g_releasingWorkerReference = false;
 
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+static bool StartCatalogReader(LPTHREAD_START_ROUTINE reader)
+{
+	// Only the new thread claims ownership. A later rehook can retry if
+	// startup is interrupted before the reader reaches its entry point.
+	// The separate module reference protects a stalled reader after engine shutdown.
+	HMODULE module = nullptr;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+		reinterpret_cast<LPCWSTR>(reader), &module))
+	{
+		const HANDLE thread = CreateThread(nullptr, 0, reader, module, 0, nullptr);
+		if (thread)
+		{
+			CloseHandle(thread);
+			return true;
+		}
+		g_releasingWorkerReference = true;
+		FreeLibrary(module);
+		g_releasingWorkerReference = false;
+	}
+	return false;
+}
+
+#ifndef HYDRAHOOK_NO_COREAUDIO
+static DWORD WINAPI ReadAudioCatalogOnWorker(void* context)
+{
+	CoreAudioHooking::ReadPendingCatalog();
+	g_releasingWorkerReference = true;
+	FreeLibraryAndExitThread(static_cast<HMODULE>(context), 0);
+}
+#endif
+#endif
+
 #ifndef HYDRAHOOK_NO_D3D12
 static SRWLOCK g_d3d12QueueMapLock = SRWLOCK_INIT;
 static std::unordered_map<IDXGISwapChain*, ID3D12CommandQueue*> g_d3d12SwapChainToQueue;
@@ -148,23 +181,8 @@ static void StartDxgiCatalogRead(bool enabled)
 	if (!launch)
 		return;
 
-	// Only the new thread claims ownership. A later rehook can retry if
-	// startup is interrupted before the reader reaches its entry point.
-	// The separate module reference protects a stalled reader after engine shutdown.
-	HMODULE module = nullptr;
-	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-		reinterpret_cast<LPCWSTR>(&ReadDxgiCatalogOnWorker), &module))
-	{
-		const HANDLE thread = CreateThread(nullptr, 0, ReadDxgiCatalogOnWorker, module, 0, nullptr);
-		if (thread)
-		{
-			CloseHandle(thread);
-			return;
-		}
-		g_releasingWorkerReference = true;
-		FreeLibrary(module);
-		g_releasingWorkerReference = false;
-	}
+	if (StartCatalogReader(ReadDxgiCatalogOnWorker))
+		return;
 	SrwExclusiveLock lock(&g_dxgiCatalogLock);
 	g_dxgiCatalog.StartFailed(*launch);
 }
@@ -1964,7 +1982,16 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			CoreAudioHooking::ProbeScope suppress;
 			const CoreAudioHooking::AudioRenderClientHook arc;
-			CoreAudioHooking::ResetFormats(arc.mix, CoreAudioHooking::IdentifyAudioSes(arc.getBuffer, arc.releaseBuffer));
+			const auto known = CoreAudioHooking::IdentifyAudioSes(arc.getBuffer, arc.releaseBuffer);
+			CoreAudioHooking::ResetFormats(arc.mix, known);
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+			if (!known)
+			{
+				const auto launch = CoreAudioHooking::RequestCatalog(arc.getBuffer, arc.releaseBuffer);
+				if (launch && !StartCatalogReader(ReadAudioCatalogOnWorker))
+					CoreAudioHooking::CatalogStartFailed(*launch);
+			}
+#endif
 			// Existing consumers must still receive packets if optional format
 			// tracking fails. Install GetService last so partial tracking can
 			// never publish an exact render format.

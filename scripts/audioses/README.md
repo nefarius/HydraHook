@@ -66,7 +66,7 @@ These clues depend on the compiler. Static analysis cannot establish storage lif
 - **Unresolved** covers missing inputs, unsupported formats, conflicts and ambiguous matches.
 - **All names** counts PDBs with the render and both parent vtable names used for the current implementation. A missing name says nothing definitive about the object layout.
 
-Only use the survey to prioritize live testing. Verify a candidate on matching Windows with `HydraHookTests.exe --verify-arc-recovery` before considering runtime support. The existing read-only fallback stays in effect on unverified builds.
+Only use the survey to prioritize live testing. Verify a candidate on matching Windows with `HydraHookTests.exe --verify-audioses-catalog <candidate>` before considering runtime support. The existing read-only fallback stays in effect on unverified builds.
 
 ## Generate a candidate for live testing
 
@@ -78,7 +78,18 @@ python scripts/audioses/candidate.py /tmp/audioses-cache/7c686a94d68d046cd1f66d6
 
 The command prints an unverified C++ initializer to stdout. It checks the DLL hash, PDB identity, mapped CodeView prefix, both methods, four member offsets and three unique named vtables. It leaves the source tree unchanged. The reference initializer should match [ArcBuild.h](../../src/HydraHook/Game/ArcBuild.h) apart from the comment.
 
-Use a private test checkout for a new identity. Review the generated entry, append it to `VerifiedAudioSes` in that checkout only and rebuild the x64 Release_LIB test host. Run `HydraHookTests.exe --verify-arc-recovery` on Windows with the matching system AudioSes.dll and a working playback endpoint. Confirm the installed DLL hash matches the candidate. Keep the entry out of release builds until the live test passes. Never replace the system DLL for testing.
+## Publish an AudioSes entry
+
+Run `python scripts/audioses/candidate.py --payload <hash-directory>` to print the same descriptor as a 144-character HHA1 hex record. Review the evidence and confirm the installed AudioSes.dll hash on the trusted x64 Windows verifier. Never replace the system DLL for testing.
+
+Dispatch **Publish verified DXGI or AudioSes catalog entry** from master, choose `audioses` and paste the hex into `audioses_payload`. The workflow requires a runner labeled `hydrahook-audioses-catalog` with that exact build and a working default playback endpoint. The runner receives no signing credentials. To rehearse locally, run from the repository root in PowerShell 7 with MSVC installed.
+
+```powershell
+$entry = & ./.github/scripts/New-CompatibilityCatalog.ps1 -AudioSesPayload $payload -OutputDirectory candidate
+& ./bin/x64/HydraHookTests.exe --verify-audioses-catalog $entry.FullName
+```
+
+The test opens three silent streams before hooking and forces only the candidate for recovery. A skipped endpoint, mismatched identity or failed packet check blocks signing. A separate job rechecks the candidate hash, signs it and verifies the engine pin and unchanged descriptor. The `audioses-catalog` prerelease retains `HydraHookAudioSes-<guidN>-<age>-<publisher-key-sha256>.dll` for each identity and signing key. Install one matching asset as `%LOCALAPPDATA%\HydraHook\HydraHookAudioSesCatalog.dll` before the next hook. Built-in entries remain usable without it.
 
 ## Results on 2026-12-18
 

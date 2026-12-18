@@ -24,6 +24,8 @@ SOFTWARE.
 
 
 #include "AudioRenderClientHook.h"
+#include "Game/AudioSesCatalog.h"
+#include "Game/CompatibilityCatalog.h"
 #include "Exceptions.hpp"
 
 #include <Utils/SrwLock.h>
@@ -225,6 +227,8 @@ namespace
 	FormatMap<IAudioRenderClient> services;
 	HYDRAHOOK_ARC_FORMAT defaultMix{};
 	CoreAudioHooking::AudioSesMatch recovery{};
+	hydrahook::catalog::ReadQueue<CoreAudioHooking::AudioSesBuild> audioCatalog;
+	UINT_PTR catalogGet{}, catalogRelease{};
 	std::atomic<UINT64> generation{};
 
 	struct RecoveredStream
@@ -274,8 +278,58 @@ void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix, AudioSesMatch audi
 	clients = {};
 	services = {};
 	recoveredStreams = {};
+	audioCatalog.Request(false);
 	recovery = audioSes;
 	defaultMix = mix;
+}
+
+std::optional<std::uint64_t> CoreAudioHooking::RequestCatalog(UINT_PTR get, UINT_PTR release) noexcept
+{
+	SrwExclusiveLock lock(&formatLock);
+	if (recovery)
+		return std::nullopt;
+	catalogGet = get;
+	catalogRelease = release;
+	return audioCatalog.Request(true);
+}
+
+void CoreAudioHooking::CatalogStartFailed(std::uint64_t request) noexcept
+{
+	SrwExclusiveLock lock(&formatLock);
+	audioCatalog.StartFailed(request);
+}
+
+void CoreAudioHooking::ReadPendingCatalog() noexcept
+{
+	std::optional<std::uint64_t> request;
+	UINT_PTR get, release;
+	{
+		SrwExclusiveLock lock(&formatLock);
+		request = audioCatalog.Claim();
+		get = catalogGet;
+		release = catalogRelease;
+	}
+	while (request)
+	{
+		std::optional<AudioSesBuild> entry;
+		try
+		{
+			entry = ReadUserAudioCatalog();
+		}
+		catch (const std::exception&)
+		{
+			// Keep the display-only fallback available.
+		}
+		const auto match = entry ? IdentifyAudioSes(get, release, {&*entry, 1}) : AudioSesMatch{};
+		SrwExclusiveLock lock(&formatLock);
+		request = audioCatalog.Finish(*request, match ? entry : std::nullopt);
+		// Finish discards stale results. Borrow only the queue-owned copy,
+		// which stays valid under formatLock until the next ResetFormats.
+		if (audioCatalog.Entry())
+			recovery = {match.base, &*audioCatalog.Entry()};
+		get = catalogGet;
+		release = catalogRelease;
+	}
 }
 
 void CoreAudioHooking::RecordInitialization(IUnknown* client, const WAVEFORMATEX* wave,

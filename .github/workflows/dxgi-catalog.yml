@@ -1,23 +1,31 @@
-name: Publish verified DXGI catalog entry
+name: Publish verified DXGI or AudioSes catalog entry
 
 on:
   workflow_dispatch:
     inputs:
+      catalog:
+        description: Compatibility catalog
+        type: choice
+        options: [dxgi, audioses]
+        default: dxgi
+      audioses_payload:
+        description: AudioSes only, hex output from candidate.py --payload
+        type: string
       codeview_guid:
         description: Exact DXGI CodeView GUID
         type: string
-        required: true
+        required: false
       codeview_age:
         description: Exact DXGI CodeView age
         type: string
-        required: true
+        required: false
         default: '1'
       getter_rva:
         description: Hexadecimal RVA from the matching Microsoft PDB
         type: string
-        required: true
+        required: false
       verifier:
-        description: Windows runner with the exact DXGI build
+        description: DXGI verifier (AudioSes always uses its dedicated runner)
         type: choice
         options:
           - hosted
@@ -25,11 +33,14 @@ on:
         default: hosted
 
 concurrency:
-  group: dxgi-catalog-publish
+  group: compatibility-catalog-publish
   cancel-in-progress: false
 
 permissions:
   contents: read
+
+env:
+  CATALOG_KIND: ${{ inputs.catalog }}
 
 jobs:
   build:
@@ -48,26 +59,31 @@ jobs:
           cache-scope: core
           save-cache: 'false'
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
-      - name: Build isolated two-queue test
+      - name: Build isolated catalog tests
         shell: pwsh
         run: |
           msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false '/t:tests\HydraHookTests'
-          if ($LASTEXITCODE -ne 0) { throw "Two-queue test build failed ($LASTEXITCODE)." }
+          if ($LASTEXITCODE -ne 0) { throw "Catalog test build failed ($LASTEXITCODE)." }
       - name: Build unsigned catalog
         id: payload
         shell: pwsh
         env:
+          AUDIO_PAYLOAD: ${{ inputs.audioses_payload }}
           DXGI_GUID: ${{ inputs.codeview_guid }}
           DXGI_AGE: ${{ inputs.codeview_age }}
           DXGI_RVA: ${{ inputs.getter_rva }}
         run: |
-          $catalog = & ./.github/scripts/New-DxgiCatalog.ps1 -CodeViewGuid $env:DXGI_GUID -Age $env:DXGI_AGE -GetterRva $env:DXGI_RVA -OutputDirectory candidate
+          if ($env:CATALOG_KIND -ceq 'audioses') {
+            $catalog = & ./.github/scripts/New-CompatibilityCatalog.ps1 -AudioSesPayload $env:AUDIO_PAYLOAD -OutputDirectory candidate
+          } elseif ($env:CATALOG_KIND -ceq 'dxgi') {
+            $catalog = & ./.github/scripts/New-CompatibilityCatalog.ps1 -CodeViewGuid $env:DXGI_GUID -Age $env:DXGI_AGE -GetterRva $env:DXGI_RVA -OutputDirectory candidate
+          } else { throw "Unknown catalog" }
           $hash = (Get-FileHash -LiteralPath $catalog.FullName -Algorithm SHA256).Hash
           "name=$($catalog.Name)" >> $env:GITHUB_OUTPUT
           "sha256=$hash" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: dxgi-catalog-candidate
+          name: compatibility-catalog-candidate
           if-no-files-found: error
           path: |
             bin/x64/HydraHookTests.exe
@@ -75,12 +91,12 @@ jobs:
 
   verify:
     needs: build
-    runs-on: ${{ fromJSON(inputs.verifier == 'hosted' && '["windows-2025-vs2026"]' || '["self-hosted","Windows","X64","hydrahook-dxgi-catalog"]') }}
+    runs-on: ${{ fromJSON(inputs.catalog == 'audioses' && '["self-hosted","Windows","X64","hydrahook-audioses-catalog"]' || inputs.verifier == 'hosted' && '["windows-2025-vs2026"]' || '["self-hosted","Windows","X64","hydrahook-dxgi-catalog"]') }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: dxgi-catalog-candidate
-      - name: Verify the candidate on the exact DXGI build
+          name: compatibility-catalog-candidate
+      - name: Verify the candidate on the exact Windows build
         shell: pwsh
         env:
           CATALOG_NAME: ${{ needs.build.outputs.name }}
@@ -90,8 +106,8 @@ jobs:
           if ((Get-FileHash -LiteralPath $catalog -Algorithm SHA256).Hash -ne $env:CATALOG_HASH) {
             throw 'Catalog hash mismatch.'
           }
-          & ./bin/x64/HydraHookTests.exe --verify-dxgi-catalog $catalog
-          if ($LASTEXITCODE -ne 0) { throw "The exact-build two-queue test failed ($LASTEXITCODE)." }
+          & ./bin/x64/HydraHookTests.exe "--verify-$env:CATALOG_KIND-catalog" $catalog
+          if ($LASTEXITCODE -ne 0) { throw "The exact-build live test failed ($LASTEXITCODE)." }
 
   sign:
     needs: [build, verify]
@@ -101,7 +117,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: dxgi-catalog-candidate
+          name: compatibility-catalog-candidate
       - name: Stage the tested bytes for signing
         shell: pwsh
         env:
@@ -137,14 +153,14 @@ jobs:
           if ($keyHash -ne '1AB2B262B3D9DE29FA2FBCFFF7E76A0A46EE787AFEB30AD41929EB89B1D7962E') {
             throw 'The catalog signer does not match the key trusted by the engine.'
           }
-          & ./bin/x64/HydraHookTests.exe --check-signed-dxgi-catalog (Join-Path candidate $env:CATALOG_NAME) $signed
+          & ./bin/x64/HydraHookTests.exe "--check-signed-$env:CATALOG_KIND-catalog" (Join-Path candidate $env:CATALOG_NAME) $signed
           if ($LASTEXITCODE -ne 0) { throw "Engine catalog verification failed ($LASTEXITCODE)." }
           $assetName = '{0}-{1}.dll' -f [IO.Path]::GetFileNameWithoutExtension($env:CATALOG_NAME), $keyHash.ToLowerInvariant()
           Rename-Item -LiteralPath $signed -NewName $assetName
           "asset_name=$assetName" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: dxgi-catalog-signed
+          name: compatibility-catalog-signed
           if-no-files-found: error
           path: signed/*.dll
 
@@ -156,15 +172,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: dxgi-catalog-signed
+          name: compatibility-catalog-signed
       - name: Publish the verified build entry
         env:
           GH_TOKEN: ${{ github.token }}
           CATALOG_NAME: ${{ needs.sign.outputs.asset_name }}
         run: |
           set -euo pipefail
-          if ! gh release view dxgi-catalog --repo "$GITHUB_REPOSITORY" >/dev/null; then
-            gh release create dxgi-catalog --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title 'Verified DXGI compatibility catalog' --notes 'Signed, tested entries for HydraHook verified D3D12 queue lookup.'
+          if ! gh release view "$CATALOG_KIND-catalog" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create "$CATALOG_KIND-catalog" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Verified $CATALOG_KIND compatibility catalog" --notes 'Signed entries validated on the matching Windows build.'
           fi
-          gh release upload dxgi-catalog "./$CATALOG_NAME" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$CATALOG_KIND-catalog" "./$CATALOG_NAME" --repo "$GITHUB_REPOSITORY"

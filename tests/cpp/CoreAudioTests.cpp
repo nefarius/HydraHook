@@ -536,7 +536,8 @@ namespace
         ~EarlyStream() { if (client) client->Stop(); }
     };
 
-    void TestLiveAudio(bool (*waitForRunning)(HMODULE), bool verifyRecovery)
+    void TestLiveAudio(bool (*waitForRunning)(HMODULE), bool verifyRecovery,
+                        const CoreAudioHooking::AudioSesBuild* candidate)
     {
         ComPtr<IMMDeviceEnumerator> enumerator;
         ComPtr<IMMDevice> endpoint;
@@ -586,6 +587,16 @@ namespace
             HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
             if (verifyRecovery)
             {
+                if (candidate)
+                {
+                    // Replace all built-in or local matches, including on mismatch.
+                    const auto methods = *reinterpret_cast<UINT_PTR**>(early[0].render.Get());
+                    const auto match = CoreAudioHooking::IdentifyAudioSes(methods[3], methods[4], {candidate, 1});
+                    CHECK_AUDIO(static_cast<bool>(match));
+                    HYDRAHOOK_ARC_FORMAT endpointMix{};
+                    CHECK_AUDIO(ParseArcFormat(mix.get(), endpointMix));
+                    CoreAudioHooking::ResetFormats(endpointMix, match);
+                }
                 for (int pass = 0; pass < 8; ++pass)
                 {
                     for (auto& stream : early)
@@ -610,7 +621,8 @@ namespace
     }
 }
 
-int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery)
+int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery,
+                        const CoreAudioHooking::AudioSesBuild* candidate)
 {
     UINT32 count = 42;
     CHECK_AUDIO(HydraHookProcessAudioStart(nullptr) == E_POINTER);
@@ -623,7 +635,7 @@ int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery)
     TestCallResult();
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (hr == RPC_E_CHANGED_MODE || CHECK_HR(hr))
-        TestLiveAudio(waitForRunning, verifyRecovery);
+        TestLiveAudio(waitForRunning, verifyRecovery, candidate);
     CHECK_AUDIO(!verifyRecovery || recoveryVerified);
     if (SUCCEEDED(hr))
         CoUninitialize();

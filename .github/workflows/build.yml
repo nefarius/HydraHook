@@ -105,21 +105,34 @@ jobs:
           msbuild "HydraHook.slnx" /m /p:Configuration=Release_LIB /p:Platform=${{ matrix.platform }} /p:VcpkgManifestInstall=false "/t:core\HydraHook;tests\HydraHookTests;tests\HydraHookTestHost;tests\HydraHookWarpSmokeTests;tests\HydraHookD3D12CaptureTests;tests\HydraHook-LocksmithTests;samples\HydraHook-LocksmithLab"
           if ($LASTEXITCODE -ne 0) { throw "Core Release_LIB build failed ($LASTEXITCODE)" }
 
-      - name: Validate unsigned DXGI catalog packaging
+      - name: Validate unsigned DXGI and AudioSes catalog packaging
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
-          $catalog = & ./.github/scripts/New-DxgiCatalog.ps1 -CodeViewGuid 98cf69c5-3a97-cb57-fc21-2a1933e6c4d7 -Age 1 -GetterRva '0x6c70' -OutputDirectory dxgi-catalog-test
+          $catalog = & ./.github/scripts/New-CompatibilityCatalog.ps1 -CodeViewGuid 98cf69c5-3a97-cb57-fc21-2a1933e6c4d7 -Age 1 -GetterRva '0x6c70' -OutputDirectory dxgi-catalog-test
           & ./bin/x64/HydraHookTests.exe --check-unsigned-dxgi-catalog $catalog.FullName
           if ($LASTEXITCODE -ne 0) { throw "Catalog packaging test failed ($LASTEXITCODE)." }
           $PSNativeCommandUseErrorActionPreference = $false
+          # Known 26100.9756 and 26100.10248 fixtures for isolated live VM checks.
+          foreach ($payload in @(
+            '4848413100401b00e0fc160052534453e7ac5c2744ec2627492f22e059c4a7b0010000002062060060120100c0a61200f8a21200a0a312007000000090000000e001000010020000',
+            '4848413100401b0060fd1600525344538d7419ab2ebc33d43495fe700874424e010000002062060060120100c0a61200f8a21200a0a312007000000090000000e001000010020000'
+          )) {
+            $audio = & ./.github/scripts/New-CompatibilityCatalog.ps1 -AudioSesPayload $payload -OutputDirectory audio-catalog-test
+            & ./bin/x64/HydraHookTests.exe --check-unsigned-audioses-catalog $audio.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'AudioSes packaging or unsigned rejection failed.' }
+            & ./bin/x64/HydraHookTests.exe --check-signed-audioses-catalog $audio.FullName $audio.FullName
+            if ($LASTEXITCODE -ne 1) { throw 'Unsigned audio catalog passed signed verification.' }
+          }
+          & ./bin/x64/HydraHookTests.exe --verify-audioses-catalog
+          if ($LASTEXITCODE -ne 2) { throw 'Expected an AudioSes catalog argument.' }
           & ./bin/x64/HydraHookTests.exe --verify-dxgi-catalog
           if ($LASTEXITCODE -ne 2) { throw 'A missing catalog argument must return a usage error.' }
           & ./bin/x64/HydraHookTests.exe --unknown-command
           if ($LASTEXITCODE -ne 2) { throw 'An unknown command must return a usage error.' }
           exit 0
 
-      - name: Upload the DXGI catalog test bundle
+      - name: Upload the compatibility catalog test bundle
         if: matrix.platform == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -127,6 +140,7 @@ jobs:
           path: |
             bin/x64/HydraHookTests.exe
             dxgi-catalog-test/*.dll
+            audio-catalog-test/*.dll
           if-no-files-found: error
 
       - name: Build D3D12 capture probe

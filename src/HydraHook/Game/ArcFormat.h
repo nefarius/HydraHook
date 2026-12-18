@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <atomic>
 #include "ArcBuild.h"
+#include <optional>
 #include "HydraHook/Engine/HydraHookCoreAudio.h"
 
 bool ParseArcFormat(const WAVEFORMATEX* wave, HYDRAHOOK_ARC_FORMAT& format) noexcept;
@@ -77,7 +78,11 @@ namespace CoreAudioHooking
 		ProbeScope& operator=(const ProbeScope&) = delete;
 	};
 
-	AudioSesMatch IdentifyAudioSes(UINT_PTR get, UINT_PTR release) noexcept;
+	AudioSesMatch IdentifyAudioSes(UINT_PTR get, UINT_PTR release,
+	                              std::span<const AudioSesBuild> builds = VerifiedAudioSes) noexcept;
+	std::optional<std::uint64_t> RequestCatalog(UINT_PTR get, UINT_PTR release) noexcept;
+	void CatalogStartFailed(std::uint64_t request) noexcept;
+	void ReadPendingCatalog() noexcept;
 	bool RecoverLayout(AudioSesMatch match, IAudioRenderClient* render, GUID& identity, HYDRAHOOK_ARC_FORMAT& format) noexcept;
 	void ResetFormats(HYDRAHOOK_ARC_FORMAT mix = {}, AudioSesMatch audioSes = {}) noexcept;
 	void RecordInitialization(IUnknown* client, const WAVEFORMATEX* wave,

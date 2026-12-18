@@ -141,7 +141,9 @@ HYDRAHOOK_API BOOL HydraHookEngineGetARCFormat(
  * original StreamFlags are unavailable (reported as zero). The descriptor may
  * have been normalized to WAVEFORMATEXTENSIBLE. Require IsExact and matching
  * nonzero StreamId and PacketId at both callbacks before using sample data.
- * If no single verified AudioSes build matches, the display-only fallback still applies.
+ * Built-in matches take priority. On x64 a signed local AudioSes catalog can
+ * enable recovery asynchronously. While verification is pending or no build
+ * matches, the display-only fallback still applies to untracked streams.
  */
 HYDRAHOOK_API BOOL HydraHookEngineGetARCFormatWithRecovery(
     _In_opt_ IAudioRenderClient* Client, _Inout_ PHYDRAHOOK_ARC_FORMAT Format, _Out_ BOOL* Recovered);

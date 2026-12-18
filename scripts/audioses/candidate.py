@@ -11,7 +11,7 @@ from survey import DLL, INPUT_ERRORS, PDB, version
 from symbols import image, publics
 
 
-def descriptor(pe, key, symbols):
+def descriptor(pe, key, symbols, *, payload=False):
     fields, methods, render = analyze_build(pe, symbols)
     if fields.activity is None:
         raise ValueError("missing activity identity")
@@ -41,6 +41,8 @@ def descriptor(pe, key, symbols):
     offsets = (fields.parent, fields.format, fields.share_mode, fields.activity)
     if any(not 0 < offset <= 0xffffffff for offset in offsets):
         raise ValueError("invalid member offset")
+    if payload:
+        return struct.pack("<4sII24s9I", b"HHA1", size, cv, expected, *addresses, *offsets).hex()
     first = ", ".join(f"0x{x:02x}" for x in expected[:12])
     last = ", ".join(f"0x{x:02x}" for x in expected[12:])
     return (f"        {{{size:#x}, {cv:#x},\n"
@@ -50,21 +52,24 @@ def descriptor(pe, key, symbols):
             f"         {{{', '.join(map(hex, offsets))}}}}},")
 
 
-def candidate(pair):
+def candidate(pair, *, payload=False):
     data = (pair / DLL).read_bytes()
     if hashlib.sha256(data).hexdigest() != pair.name:
         raise ValueError("cached DLL hash mismatch")
     pe, key = image(data)
     symbols = publics(pe, key, (pair / PDB).read_bytes())
-    entry = descriptor(pe, key, symbols)
+    entry = descriptor(pe, key, symbols, payload=payload)
+    if payload:
+        return entry
     return f"        // Unverified {version(pe)} x64, DLL SHA-256 {pair.name}\n{entry}"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pair", type=Path, help="directory named after the DLL SHA-256")
+    parser.add_argument("--payload", action="store_true", help="emit unsigned HHA1 catalog payload as hex")
     args = parser.parse_args()
     try:
-        print(candidate(args.pair))
+        print(candidate(args.pair, payload=args.payload))
     except INPUT_ERRORS as exc:
         parser.error(str(exc))
