@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.client import HTTPException
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -66,10 +67,14 @@ def main():
     args = parser.parse_args()
     cache = args.cache
     cache.mkdir(parents=True, exist_ok=True)
-    if not (cache / INDEX).exists():
-        store(cache / INDEX, download(INDEX_URL))
-    index = load_index(cache / INDEX)
+    index_path = cache / INDEX
+    snapshot = None if index_path.exists() else download(INDEX_URL)
+    index = load_index(index_path if snapshot is None else io.BytesIO(snapshot))
     keys = sorted({lookup_key(info) for info in index.values()} - {None})
+    if snapshot is not None:
+        if not keys:
+            raise ValueError("no downloadable x64 AudioSes entries")
+        store(index_path, snapshot)
     cached = {}
     for path in sorted(cache.glob(f"*/{DLL}")):
         data = path.read_bytes()

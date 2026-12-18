@@ -105,6 +105,26 @@ class SymbolTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_bad_first_download_does_not_prevent_retry(self):
+        record = {"fileInfo": {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}}
+        no_keys = gzip.compress(json.dumps({"a" * 64: {"fileInfo": {"machineType": 0x8664}}}).encode())
+        valid = gzip.compress(json.dumps({"a" * 64: record}).encode())
+        responses = [gzip.compress(b"{}"), no_keys, valid]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / INDEX
+            with (patch("sys.argv", ["fetch.py", root]),
+                  patch.object(fetch, "download", side_effect=responses) as download,
+                  patch.object(fetch, "collect", return_value=True) as collect):
+                for error in ("no x64", "no downloadable x64"):
+                    with self.assertRaisesRegex(ValueError, error):
+                        fetch.main()
+                    self.assertFalse(path.exists())
+                    collect.assert_not_called()
+                self.assertEqual(fetch.main(), 0)
+                self.assertEqual(path.read_bytes(), valid)
+                self.assertEqual(fetch.main(), 0)
+                self.assertEqual(download.call_count, len(responses))
+
     def test_digest_follows_parsed_snapshot_when_collector_replaces_index(self):
         record = {"fileInfo": {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}}
         original = gzip.compress(json.dumps({"a" * 64: record}).encode())
