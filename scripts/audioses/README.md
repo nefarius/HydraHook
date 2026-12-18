@@ -68,6 +68,18 @@ These clues depend on the compiler. Static analysis cannot establish storage lif
 
 Only use the survey to prioritize live testing. Verify a candidate on matching Windows with `HydraHookTests.exe --verify-arc-recovery` before considering runtime support. The existing read-only fallback stays in effect on unverified builds.
 
+## Generate a candidate for live testing
+
+Run `candidate.py` on one hash directory. This example uses the verified reference image.
+
+```sh
+python scripts/audioses/candidate.py /tmp/audioses-cache/7c686a94d68d046cd1f66d6f913cb18313b28a0348b22b0131d01bc90a560a52
+```
+
+The command prints an unverified C++ initializer to stdout. It checks the DLL hash, PDB identity, mapped CodeView prefix, both methods, four member offsets and three unique named vtables. It leaves the source tree unchanged. The reference initializer should match [ArcBuild.h](../../src/HydraHook/Game/ArcBuild.h) apart from the comment.
+
+Use a private test checkout for a new identity. Review the generated entry, append it to `VerifiedAudioSes` in that checkout only and rebuild the x64 Release_LIB test host. Run `HydraHookTests.exe --verify-arc-recovery` on Windows with the matching system AudioSes.dll and a working playback endpoint. Confirm the installed DLL hash matches the candidate. Keep the entry out of release builds until the live test passes. Never replace the system DLL for testing.
+
 ## Results on 2026-12-18
 
 The index snapshot had SHA-256 `42f6bcfb35cad056cbe3c609521209f66e2923dbf846157c099c4bf05f483b61`. Of 240 x64 hashes, 173 yielded exact DLL/PDB pairs. The server returned other revisions for 64 hashes, two index rows lacked image size and one PDB was unavailable. Including 47 distinct alternate images brought the total to 220 pairs. Both surveys yielded **nine four-field candidates and three partial groups**.

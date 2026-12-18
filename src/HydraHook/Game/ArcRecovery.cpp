@@ -8,14 +8,6 @@ namespace CoreAudioHooking
 #if defined(_M_X64) && !defined(_M_ARM64EC)
     namespace
     {
-        // AudioSes.dll 10.0.26100.10248 x64. Keep the identity, implementation
-        // and layout together. A different build must pass the late-stream test.
-        constexpr BYTE CodeView[] = {
-            'R', 'S', 'D', 'S', 0x8d, 0x74, 0x19, 0xab, 0x2e, 0xbc, 0x33, 0xd4,
-            0x34, 0x95, 0xfe, 0x70, 0x08, 0x74, 0x42, 0x4e, 1, 0, 0, 0
-        };
-        constexpr size_t RenderTable = 0x12a6c0, GetBuffer = 0x66220, ReleaseBuffer = 0x11260;
-
         template<class T>
         T Field(const void* object, size_t offset) noexcept
         {
@@ -26,25 +18,27 @@ namespace CoreAudioHooking
 
         // Called only during a live packet. The render service owns the descriptor
         // copied by GetRenderService. Never retain or free the borrowed storage.
-        bool Snapshot(UINT_PTR base, IAudioRenderClient* render, GUID& identity, WAVEFORMATEXTENSIBLE& wave) noexcept
+        bool Snapshot(AudioSesMatch match, IAudioRenderClient* render, GUID& identity, WAVEFORMATEXTENSIBLE& wave) noexcept
         {
             __try
             {
+                const auto base = match.base;
+                const auto& build = *match.build;
                 const auto table = Field<UINT_PTR>(render, 0);
-                if (table != base + RenderTable ||
-                    Field<UINT_PTR>(reinterpret_cast<void*>(table), 24) != base + GetBuffer ||
-                    Field<UINT_PTR>(reinterpret_cast<void*>(table), 32) != base + ReleaseBuffer)
+                if (table != base + build.renderTable ||
+                    Field<UINT_PTR>(reinterpret_cast<void*>(table), 24) != base + build.getBuffer ||
+                    Field<UINT_PTR>(reinterpret_cast<void*>(table), 32) != base + build.releaseBuffer)
                     return false;
 
-                const auto parent = Field<const void*>(render, 0x70);
-                const auto format = Field<const WAVEFORMATEX*>(render, 0x90);
-                if (!parent || !format || Field<UINT_PTR>(parent, 0) != base + 0x12a2f8 ||
-                    Field<UINT_PTR>(parent, 8) != base + 0x12a3a0 ||
-                    Field<DWORD>(parent, 0x1e0) != AUDCLNT_SHAREMODE_SHARED ||
+                const auto parent = Field<const void*>(render, build.layout.parent);
+                const auto format = Field<const WAVEFORMATEX*>(render, build.layout.format);
+                if (!parent || !format || Field<UINT_PTR>(parent, 0) != base + build.inspectableTable ||
+                    Field<UINT_PTR>(parent, 8) != base + build.clientTable ||
+                    Field<DWORD>(parent, build.layout.shareMode) != AUDCLNT_SHAREMODE_SHARED ||
                     format->wFormatTag != WAVE_FORMAT_EXTENSIBLE ||
                     format->cbSize != sizeof(wave) - sizeof(*format))
                     return false;
-                identity = Field<GUID>(parent, 0x210);
+                identity = Field<GUID>(parent, build.layout.activity);
                 std::memcpy(&wave, format, sizeof(wave));
                 return true;
             }
@@ -55,16 +49,9 @@ namespace CoreAudioHooking
             }
         }
     }
-
-    bool MatchesAudioSes(const BYTE* image, DWORD size, UINT_PTR get, UINT_PTR release) noexcept
-    {
-        const auto base = reinterpret_cast<UINT_PTR>(image);
-        return image && size == 0x1b4000 && get == base + GetBuffer && release == base + ReleaseBuffer &&
-            std::memcmp(image + 0x16fd60, CodeView, sizeof(CodeView)) == 0;
-    }
 #endif
 
-    UINT_PTR IdentifyAudioSes([[maybe_unused]] UINT_PTR get, [[maybe_unused]] UINT_PTR release) noexcept
+    AudioSesMatch IdentifyAudioSes([[maybe_unused]] UINT_PTR get, [[maybe_unused]] UINT_PTR release) noexcept
     {
 #if defined(_M_X64) && !defined(_M_ARM64EC)
         // The worker still owns the probe client. No file, loader or symbol
@@ -72,22 +59,32 @@ namespace CoreAudioHooking
         WCHAR path[MAX_PATH]{};
         const auto length = GetSystemDirectoryW(path, ARRAYSIZE(path));
         if (!length || length >= ARRAYSIZE(path) || wcscat_s(path, L"\\AudioSes.dll"))
-            return 0;
+            return {};
         const HMODULE module = GetModuleHandleW(path);
         MODULEINFO info{};
-        if (module && GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info)) &&
-            MatchesAudioSes(static_cast<const BYTE*>(info.lpBaseOfDll), info.SizeOfImage, get, release))
-            return reinterpret_cast<UINT_PTR>(module);
+        if (module && GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info)))
+        {
+            // A different image can have an unreadable page at a known CodeView RVA.
+            __try
+            {
+                return MatchAudioSes(static_cast<const BYTE*>(info.lpBaseOfDll), info.SizeOfImage, get, release);
+            }
+            __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+                      EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+            {
+                return {};
+            }
+        }
 #endif
-        return 0;
+        return {};
     }
 
-    bool RecoverLayout([[maybe_unused]] UINT_PTR base, [[maybe_unused]] IAudioRenderClient* render,
+    bool RecoverLayout([[maybe_unused]] AudioSesMatch match, [[maybe_unused]] IAudioRenderClient* render,
                        [[maybe_unused]] GUID& identity, [[maybe_unused]] HYDRAHOOK_ARC_FORMAT& format) noexcept
     {
 #if defined(_M_X64) && !defined(_M_ARM64EC)
         WAVEFORMATEXTENSIBLE wave{};
-        if (!base || !render || !Snapshot(base, render, identity, wave) || IsEqualGUID(identity, GUID{}))
+        if (!match || !render || !Snapshot(match, render, identity, wave) || IsEqualGUID(identity, GUID{}))
             return false;
         // Limit recovery to the shared layouts exercised by the synthetic host.
         const auto& w = wave.Format;

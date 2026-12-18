@@ -185,17 +185,34 @@ namespace
         auto image = std::make_unique<BYTE[]>(imageSize);
         const auto base = reinterpret_cast<UINT_PTR>(image.get());
         const auto get = base + 0x66220, release = base + 0x11260;
-        auto matches = [&] { return MatchesAudioSes(image.get(), imageSize, get, release); };
+        auto matches = [&] { return MatchAudioSes(image.get(), imageSize, get, release); };
         CHECK_AUDIO(!matches());
         const BYTE rsds[] = {'R','S','D','S',0x8d,0x74,0x19,0xab,0x2e,0xbc,0x33,0xd4,
                              0x34,0x95,0xfe,0x70,0x08,0x74,0x42,0x4e,1,0,0,0};
         std::memcpy(image.get() + 0x16fd60, rsds, sizeof(rsds));
         CHECK_AUDIO(matches());
-        CHECK_AUDIO(!MatchesAudioSes(image.get(), imageSize, release, get));
-        CHECK_AUDIO(!MatchesAudioSes(image.get(), imageSize - 1, get, release));
+        CHECK_AUDIO(!MatchAudioSes(image.get(), imageSize, release, get));
+        CHECK_AUDIO(!MatchAudioSes(image.get(), imageSize - 1, get, release));
         ++image[0x16fd60 + 20];
         CHECK_AUDIO(!matches());
         --image[0x16fd60 + 20];
+
+        // A second identity can share a layout while its methods and debug data move.
+        AudioSesBuild builds[] = {VerifiedAudioSes[0], VerifiedAudioSes[0]};
+        auto& next = builds[1];
+        next.codeViewRva += 64;
+        ++next.codeView[4];
+        next.getBuffer += 16;
+        std::memcpy(image.get() + next.codeViewRva, next.codeView, sizeof(next.codeView));
+        auto selectBuild = [&] { return MatchAudioSes(image.get(), imageSize, get + 16, release, builds); };
+        CHECK_AUDIO(selectBuild().build == &next);
+        CHECK_AUDIO(!MatchAudioSes(image.get(), imageSize, get + 16, release));
+        builds[0] = next;
+        CHECK_AUDIO(!selectBuild()); // ambiguous
+        next.codeViewRva = imageSize - 1;
+        CHECK_AUDIO(selectBuild().build == &builds[0]);
+        builds[0] = next;
+        CHECK_AUDIO(!selectBuild()); // truncated CodeView
 
         WAVEFORMATEXTENSIBLE wave{};
         wave.Format = Stereo(WAVE_FORMAT_EXTENSIBLE, 32);
@@ -212,7 +229,7 @@ namespace
         std::memcpy(image.get() + 0x12a6c0 + 24, &get, sizeof(get));
         std::memcpy(image.get() + 0x12a6c0 + 32, &release, sizeof(release));
         CHECK_AUDIO(fallback()); // unknown build, even with plausible objects
-        ResetFormats(mix, base);
+        ResetFormats(mix, matches());
         CHECK_AUDIO(HydraHookEngineGetARCFormat(render, &f) && !f.IsExact);
         {
             PacketScope outside(Packet{});

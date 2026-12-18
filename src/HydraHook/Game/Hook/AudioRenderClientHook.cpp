@@ -224,7 +224,7 @@ namespace
 	FormatMap<IUnknown> clients;
 	FormatMap<IAudioRenderClient> services;
 	HYDRAHOOK_ARC_FORMAT defaultMix{};
-	UINT_PTR recoveryBase{};
+	CoreAudioHooking::AudioSesMatch recovery{};
 	std::atomic<UINT64> generation{};
 
 	struct RecoveredStream
@@ -249,7 +249,7 @@ namespace
 	{
 		GUID id{};
 		HYDRAHOOK_ARC_FORMAT snapshot{};
-		if (!CoreAudioHooking::RecoverLayout(recoveryBase, render, id, snapshot))
+		if (!CoreAudioHooking::RecoverLayout(recovery, render, id, snapshot))
 			return false;
 		SrwTryExclusiveLock lock(&recoveryLock);
 		if (!lock)
@@ -268,13 +268,13 @@ namespace
 	}
 }
 
-void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix, UINT_PTR audioSes) noexcept
+void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix, AudioSesMatch audioSes) noexcept
 {
 	SrwExclusiveLock lock(&formatLock);
 	clients = {};
 	services = {};
 	recoveredStreams = {};
-	recoveryBase = audioSes;
+	recovery = audioSes;
 	defaultMix = mix;
 }
 
@@ -316,7 +316,7 @@ bool CoreAudioHooking::LookupFormat(IAudioRenderClient* render, HYDRAHOOK_ARC_FO
 		if (current.client == render)
 			format.PacketId = current.id;
 	}
-	else if (recovered && recoveryBase && render && current.client == render && current.id &&
+	else if (recovered && recovery && render && current.client == render && current.id &&
 	         (!stream || !stream->StreamId) && RecoverPacket(render, format))
 		*recovered = TRUE;
 	else if (defaultMix.SampleFormat != HydraHookArcUnknown)
