@@ -197,7 +197,19 @@ namespace
         CHECK_AUDIO(!matches());
         --image[0x16fd60 + 20];
 
-        // A second identity can share a layout while its methods and debug data move.
+        // 26100.9756 shares both methods and image size with 26100.10248.
+        // Match each at its own CodeView location and reject conflicting identities.
+        const BYTE older[] = {'R','S','D','S',0xe7,0xac,0x5c,0x27,0x44,0xec,0x26,0x27,
+                              0x49,0x2f,0x22,0xe0,0x59,0xc4,0xa7,0xb0,1,0,0,0};
+        std::memcpy(image.get() + 0x16fce0, older, sizeof(older));
+        CHECK_AUDIO(!matches());
+        std::memset(image.get() + 0x16fd60, 0, sizeof(rsds));
+        const auto olderMatch = matches();
+        CHECK_AUDIO(olderMatch && olderMatch.build->codeViewRva == 0x16fce0);
+        std::memset(image.get() + 0x16fce0, 0, sizeof(older));
+        std::memcpy(image.get() + 0x16fd60, rsds, sizeof(rsds));
+
+        // A synthetic identity can share a layout while its methods and debug data move.
         AudioSesBuild builds[] = {VerifiedAudioSes[0], VerifiedAudioSes[0]};
         auto& next = builds[1];
         next.codeViewRva += 64;
@@ -574,25 +586,6 @@ namespace
             HydraHookEngineSetARCEventCallbacks(engine, &callbacks);
             if (verifyRecovery)
             {
-#if defined(_M_X64) && !defined(_M_ARM64EC)
-                // Trial descriptor scoped to this synthetic host only.
-                static constexpr CoreAudioHooking::AudioSesBuild trial[] = {
-        // Unverified 10.0.26100.9756 x64, DLL SHA-256 5e30dc9b096cb06ffc68744228a64747eeb0c5249f39ba1525f55b3dd5caf3c6
-        {0x1b4000, 0x16fce0,
-         {0x52, 0x53, 0x44, 0x53, 0xe7, 0xac, 0x5c, 0x27, 0x44, 0xec, 0x26, 0x27,
-          0x49, 0x2f, 0x22, 0xe0, 0x59, 0xc4, 0xa7, 0xb0, 0x01, 0x00, 0x00, 0x00},
-         0x66220, 0x11260, 0x12a6c0, 0x12a2f8, 0x12a3a0,
-         {0x70, 0x90, 0x1e0, 0x210}},
-                };
-                const auto methods = *reinterpret_cast<UINT_PTR**>(early[0].render.Get());
-                if (auto match = CoreAudioHooking::IdentifyAudioSes(methods[3], methods[4], trial))
-                {
-                    HYDRAHOOK_ARC_FORMAT endpointMix{};
-                    CHECK_AUDIO(ParseArcFormat(mix.get(), endpointMix));
-                    CoreAudioHooking::ResetFormats(endpointMix, match);
-                    std::puts("Testing AudioSes 26100.9756 candidate");
-                }
-#endif
                 for (int pass = 0; pass < 8; ++pass)
                 {
                     for (auto& stream : early)

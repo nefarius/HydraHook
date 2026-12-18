@@ -29,7 +29,7 @@ API-Hooking and rendering framework for DirectX-based games.
 - **Performance-focused** — Lock-free hot path for hook callbacks (atomic counters only; no mutex, no kernel transition). Shutdown uses loader-lock-safe `remove_nothrow` to avoid deadlocks during process exit. See [Present-path performance](docs/performance.md) for benchmark results and guidance on reducing work in render callbacks.
 
 - **No external dependencies at runtime** — Everything needed is statically linked in. Just drop the DLL into the target process; no redistributables or runtime packages required.
-- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. The Audio sample uses `HydraHookEngineGetARCFormatWithRecovery` by default to recognize already-running shared streams on verified x64 AudioSes builds. Unknown builds retain the read-only mix for those streams. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
+- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. The Audio sample uses `HydraHookEngineGetARCFormatWithRecovery` by default to recognize already-running shared streams on verified x64 AudioSes builds (10.0.26100.9756 and 10.0.26100.10248). Unknown builds retain the read-only mix for those streams. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
 
 ## Supported platforms
 
