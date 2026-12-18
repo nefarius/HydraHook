@@ -36,7 +36,7 @@ def store(path, data):
 
 def collection_index(path):
     def read(source):
-        index = load_index(source)
+        index, _ = load_index(source)
         keys = sorted({lookup_key(info) for info in index.values()} - {None})
         if not keys:
             raise ValueError("no downloadable x64 AudioSes entries")

@@ -19,14 +19,26 @@ from symbols import image, publics
 
 
 INDEX = "audioses.json.gz"
+MAX_INDEX_BYTES = 16 * 1024 * 1024
 DLL = "AudioSes.dll"
 PDB = "audioses.pdb"
 INPUT_ERRORS = (ValueError, OSError, struct.error, pefile.PEFormatError)
 
 
-def load_index(data):
-    with gzip.open(data, "rt", encoding="utf-8") as f:
-        rows = json.load(f)
+def read_index_bytes(stream, form):
+    data = stream.read(MAX_INDEX_BYTES + 1)
+    if len(data) > MAX_INDEX_BYTES:
+        raise ValueError(f"{form} index exceeds {MAX_INDEX_BYTES} bytes")
+    return data
+
+
+def load_index(path):
+    # Hash and parse the same snapshot, even if the file is replaced during analysis.
+    with path.open("rb") as f:
+        snapshot = read_index_bytes(f, "compressed")
+    with gzip.open(io.BytesIO(snapshot), "rb") as f:
+        expanded = read_index_bytes(f, "expanded")
+    rows = json.loads(expanded.decode("utf-8"))
     result = {}
     for digest, row in rows.items():
         info = row.get("fileInfo", {})
@@ -37,7 +49,7 @@ def load_index(data):
         result[digest] = info
     if not result:
         raise ValueError("no x64 AudioSes entries")
-    return result
+    return result, hashlib.sha256(snapshot).hexdigest()
 
 
 def lookup_key(info):
@@ -99,9 +111,7 @@ def summarize(rows):
 
 
 def survey(cache, include_alternates):
-    # A collector can replace the index while the survey is running.
-    snapshot = (cache / INDEX).read_bytes()
-    index = load_index(io.BytesIO(snapshot))
+    index, index_sha256 = load_index(cache / INDEX)
     keys = {lookup_key(i) for i in index.values()} - {None}
     digests = set(index)
     if include_alternates:
@@ -122,7 +132,7 @@ def survey(cache, include_alternates):
         except INPUT_ERRORS as exc:
             row.update(status="unresolved", reason=str(exc))
     return {
-        "index_sha256": hashlib.sha256(snapshot).hexdigest(),
+        "index_sha256": index_sha256,
         "indexed": len(index),
         "groups": summarize(rows),
         "rows": rows,

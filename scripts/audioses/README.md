@@ -23,6 +23,7 @@ python scripts/audioses/survey.py /tmp/audioses-cache --include-alternates --jso
 ### Cache layout
 
 - The collector saves the [Winbindex snapshot](https://winbindex.m417z.com/data/by_filename_compressed/audioses.dll.json.gz) as `<cache>/audioses.json.gz`.
+- Both tools limit the index to 16 MiB compressed and 16 MiB expanded. They reject larger snapshots before parsing JSON.
 - Use a filesystem that supports hard links for the initial download. If two collectors start together, both use the first snapshot published to the cache.
 - For each distinct timestamp and image size, it requests one DLL from the [Microsoft symbol server](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols), then the public PDB identified by that DLL.
 - Each pair goes in `<cache>/<lowercase DLL SHA-256>/` as `AudioSes.dll` and `audioses.pdb`. You can supply your own pairs in the same layout.

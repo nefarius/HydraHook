@@ -105,6 +105,29 @@ class SymbolTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_index_size_limits_before_json_parsing(self):
+        record = {"fileInfo": {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}}
+        limit = 512
+        valid = gzip.compress(json.dumps({"a" * 64: record}).encode().ljust(limit))
+        with tempfile.TemporaryDirectory() as root, patch("survey.MAX_INDEX_BYTES", limit):
+            cache = Path(root)
+            path = cache / INDEX
+            # A second gzip member must count toward the same expanded budget.
+            for form, data in (("expanded", valid + gzip.compress(b" ")),
+                               ("compressed", valid.ljust(limit + 1, b"\0"))):
+                with self.subTest(form=form), patch("survey.json.loads") as parse:
+                    with patch.object(fetch, "download", return_value=data):
+                        with self.assertRaisesRegex(ValueError, f"{form} index exceeds"):
+                            fetch.collection_index(path)
+                    self.assertFalse(path.exists())
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, f"{form} index exceeds"):
+                        survey(cache, False)
+                    parse.assert_not_called()
+                    path.unlink()
+            path.write_bytes(valid.ljust(limit, b"\0"))
+            self.assertEqual(survey(cache, False)["indexed"], 1)
+
     def test_collector_adopts_index_published_during_download(self):
         def snapshot(timestamp):
             info = {"machineType": 0x8664, "timestamp": timestamp, "virtualSize": 100}
