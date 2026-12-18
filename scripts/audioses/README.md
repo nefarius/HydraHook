@@ -1,0 +1,61 @@
+# Offline AudioSes layout survey
+
+This developer tool groups x64 Windows 10 and 11 AudioSes images by the four fields used by [ArcRecovery](../../src/HydraHook/Game/ArcRecovery.cpp). It reads PE files and public PDBs as data. It never loads a DLL, opens an audio endpoint, updates a runtime catalog or enables a build in HydraHook.
+
+## Reproduce the survey
+
+Use Python 3.11 or later with a virtual environment. From the repository root on Linux, run the following commands. Use a private cache outside the checkout. Allow roughly 1 GB for the initial download.
+
+```sh
+python3 -m venv /tmp/audioses-env
+. /tmp/audioses-env/bin/activate
+python -m pip install -r scripts/audioses/requirements.txt
+python -m unittest discover -s scripts/audioses -v
+
+# Optional online step, reusable across offline runs
+python scripts/audioses/fetch.py /tmp/audioses-cache
+
+# No network access required below
+python scripts/audioses/survey.py /tmp/audioses-cache --json exact.json
+python scripts/audioses/survey.py /tmp/audioses-cache --include-alternates --json expanded.json
+```
+
+The collector saves the [Winbindex snapshot](https://winbindex.m417z.com/data/by_filename_compressed/audioses.dll.json.gz) as `audioses.json.gz`. It requests one DLL per distinct timestamp and image size from the [Microsoft symbol server](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols), then requests the public PDB identified by that image. Run it again to resume. Use a fresh cache for a new index. You can also supply your own pairs in `<cache>/<lowercase DLL SHA-256>/AudioSes.dll` and `audioses.pdb` beside each other.
+
+Several signed file revisions can have the same lookup key. The collector stores each download under its actual hash. The default report counts only exact index matches. `--include-alternates` adds unindexed images that share an indexed key, using each image's own file version. They never fill missing index rows. The JSON includes the snapshot hash, per-image sources, CodeView identities, PDB hashes, evidence and unresolved reasons. A successful command can have incomplete coverage. The survey exits nonzero when it finds no groups.
+
+## How to read the results
+
+The reader checks the PE architecture and CodeView record, PDB GUID and age, public render methods and their consecutive slots in read-only data. It checks the render vtable symbol when present. It bounds decoding with x64 runtime function entries, including contiguous [chained unwind regions](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64). It traces register copies and loads from the render interface, discarding conflicting paths at control-flow joins.
+
+For both buffer methods, the tool looks for a format pointer used to multiply the frame count by a word at the position of `WAVEFORMATEX::nBlockAlign`. It also looks for a common parent and 32-bit comparison consistent with exclusive mode, with a literal one in at least one method. A 16-byte load from that parent immediately before the activity-control call suggests the client activity ID. These are compiler-dependent clues. Static analysis cannot establish storage lifetime, sharing semantics or identity stability.
+
+- **Candidate** means both methods agree on all four field positions.
+- **Partial** means the activity field could not be established in either method. This leaves stream identity unverified.
+- **Unresolved** covers missing inputs, unsupported formats, conflicts and ambiguous matches.
+- **All names** counts PDBs with the render and both parent vtable names used for the current implementation. A missing name says nothing definitive about the object layout.
+
+Only use the survey to prioritize live testing. Verify a candidate on matching Windows with `HydraHookTests.exe --verify-arc-recovery` before considering runtime support. The existing read-only fallback stays in effect on unverified builds.
+
+## Results on 2026-12-18
+
+The index snapshot had SHA-256 `42f6bcfb35cad056cbe3c609521209f66e2923dbf846157c099c4bf05f483b61`. Of 240 x64 hashes, 173 yielded exact DLL/PDB pairs. The server returned other revisions for 64 hashes, two index rows lacked image size and one PDB was unavailable. Including 47 distinct alternate images brought the total to 220 pairs. Both surveys yielded **nine four-field candidates and three partial groups**.
+
+Each row describes a different field pattern. Counts refer to distinct DLL hashes. Build numbers come from file versions, and the ranges below describe observed revisions only.
+
+| AudioSes build and revision | Evidence | Exact | Additional | All names |
+| --- | --- | ---: | ---: | ---: |
+| 10240 | Partial | 11 | 0 | 0 |
+| 10586 | Partial | 3 | 0 | 0 |
+| 14393 | Partial | 45 | 0 | 0 |
+| 15063, 16299 | Candidate | 20 | 3 | 0 |
+| 17133, 17134 | Candidate | 9 | 3 | 0 |
+| 17763 | Candidate | 16 | 8 | 0 |
+| 18362 | Candidate | 11 | 5 | 0 |
+| 19041.264–746 | Candidate | 2 | 2 | 0 |
+| 19041.789–7940 | Candidate | 9 | 7 | 0 |
+| 22000 | Candidate | 2 | 2 | 0 |
+| 22621.741–4169, 26100, 28000 | Matches the four fields of 26100.10248 | 44 | 14 | 43 |
+| 22621.4746–5771 | Candidate | 1 | 3 | 0 |
+
+All 32 sampled 26100 DLLs and 11 analyzed 28000 DLLs have the reference field pattern and all three vtable names. The other 15 images sharing that pattern are from 22621. The differences within 19041 and 22621 are why a build-number range is insufficient as a runtime gate.
