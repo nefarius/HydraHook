@@ -29,7 +29,7 @@ API-Hooking and rendering framework for DirectX-based games.
 - **Performance-focused** — Lock-free hot path for hook callbacks (atomic counters only; no mutex, no kernel transition). Shutdown uses loader-lock-safe `remove_nothrow` to avoid deadlocks during process exit. See [Present-path performance](docs/performance.md) for benchmark results and guidance on reducing work in render callbacks.
 
 - **No external dependencies at runtime** — Everything needed is statically linked in. Just drop the DLL into the target process; no redistributables or runtime packages required.
-- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. The Audio sample uses `HydraHookEngineGetARCFormatWithRecovery` by default to recognize already-running shared streams on verified x64 AudioSes builds. Unknown builds retain the read-only mix for those streams. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
+- **Core Audio** — Optional WASAPI buffer callbacks expose the original HRESULT through `HydraHookEngineGetARCCallResult`. `HydraHookEngineGetARCFormat` distinguishes a verified stream format from a display-only endpoint mix. The Audio sample uses `HydraHookEngineGetARCFormatWithRecovery` by default to recognize already-running shared streams on verified x64 AudioSes builds (10.0.26100.9756 and 10.0.26100.10248). Unknown builds retain the read-only mix for those streams. See the [Core Audio API](include/HydraHook/Engine/HydraHookCoreAudio.h).
 
 ## Supported platforms
 
@@ -70,7 +70,7 @@ Dependencies (`spdlog`, `detours`, `imgui`, `directxtk`, `opencv4`) are declared
 
 `HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. CI checks the recovery query and all four process audio exports on x86 and x64. On a supported x64 machine with playback available, `HydraHookTests.exe --verify-arc-recovery` starts three shared streams before installing hooks and verifies the recovered layouts without changing devices. On Windows build 20348 or later the process-loopback smoke test starts a silent render client before capture and checks early stop. A Windows thread that releases an activation handler can keep the DLL mapped until that thread exits. Activation and initialization errors fail the test. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
 
-The optional [offline AudioSes survey](scripts/audioses/) compares x64 Windows 10 and 11 DLLs and public symbols. Its results guide live WASAPI testing and never enable recovery on their own.
+The optional [offline AudioSes survey](scripts/audioses/) compares x64 Windows 10 and 11 DLLs and public symbols. It can generate an exact-build descriptor for a private validation build. Only add an entry to the production table after the matching system passes the live WASAPI test.
 
 `Release_LIB` builds the C++ tests for the selected platform. Executables are written to `bin\x64` or `bin\x86`:
 

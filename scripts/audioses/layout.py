@@ -149,7 +149,7 @@ def combine(get, release):
     return Layout(parent, fmt, mode, activity)
 
 
-def analyze(pe, symbols):
+def analyze_build(pe, symbols):
     imports = symbols.get(b"__imp_EventActivityIdControl", set())
     methods = []
     for name in (b"GetBuffer", b"ReleaseBuffer"):
@@ -173,17 +173,23 @@ def analyze(pe, symbols):
     named = symbols.get(b"??_7CAudioRenderClient@@6BIAudioRenderClient@@@")
     if named and named != {table}:
         raise ValueError("render vtable disagreement")
-    return combine(*(evidence(list(Decoder(64, method(pe, r), ip=r)), imports) for r in methods))
+    layout = combine(*(evidence(list(Decoder(64, method(pe, r), ip=r)), imports) for r in methods))
+    return layout, methods, table
+
+
+def analyze(pe, symbols):
+    return analyze_build(pe, symbols)[0]
+
+
+def table_symbols(symbols):
+    return {
+        "render": symbols.get(b"??_7CAudioRenderClient@@6BIAudioRenderClient@@@", set()),
+        "inspectable": symbols.get(b"??_7CAudioClient@@6BIInspectable@@@", set()),
+        "client": {r for name, values in symbols.items() if name.startswith(b"??_7CAudioClient@@")
+                   and b"UIAudioClient3@@UIAudioClient2@@UIAudioClient@@" in name for r in values},
+    }
 
 
 def named_tables(symbols):
     """Track name availability separately from field layout, never infer missing names."""
-    names = []
-    if b"??_7CAudioRenderClient@@6BIAudioRenderClient@@@" in symbols:
-        names.append("render")
-    if b"??_7CAudioClient@@6BIInspectable@@@" in symbols:
-        names.append("inspectable")
-    if any(n.startswith(b"??_7CAudioClient@@") and b"UIAudioClient3@@UIAudioClient2@@UIAudioClient@@" in n
-           for n in symbols):
-        names.append("client")
-    return names
+    return [name for name, values in table_symbols(symbols).items() if values]
