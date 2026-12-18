@@ -105,6 +105,27 @@ class SymbolTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_collector_adopts_index_published_during_download(self):
+        def snapshot(timestamp):
+            info = {"machineType": 0x8664, "timestamp": timestamp, "virtualSize": 100}
+            return gzip.compress(json.dumps({"a" * 64: {"fileInfo": info}}).encode())
+
+        with tempfile.TemporaryDirectory() as root:
+            cache = Path(root)
+            published = snapshot(10)
+
+            def download(url):
+                # Another collector publishes its snapshot before our download finishes.
+                (cache / INDEX).write_bytes(published)
+                return snapshot(11)
+
+            with (patch("sys.argv", ["fetch.py", root]),
+                  patch.object(fetch, "download", side_effect=download),
+                  patch.object(fetch, "collect", return_value=True) as collect):
+                self.assertEqual(fetch.main(), 0)
+                self.assertEqual((cache / INDEX).read_bytes(), published)
+                collect.assert_called_once_with(cache, "0000000A64", None)
+
     def test_bad_first_download_does_not_prevent_retry(self):
         record = {"fileInfo": {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}}
         no_keys = gzip.compress(json.dumps({"a" * 64: {"fileInfo": {"machineType": 0x8664}}}).encode())

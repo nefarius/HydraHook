@@ -4,7 +4,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.client import HTTPException
-import io
 from pathlib import Path
 import sys
 import tempfile
@@ -33,6 +32,28 @@ def store(path, data):
         staged = Path(temp) / path.name
         staged.write_bytes(data)
         staged.replace(path)
+
+
+def collection_index(path):
+    def read(source):
+        index = load_index(source)
+        keys = sorted({lookup_key(info) for info in index.values()} - {None})
+        if not keys:
+            raise ValueError("no downloadable x64 AudioSes entries")
+        return index, keys
+
+    if path.exists():
+        return read(path)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        staged = Path(temp) / path.name
+        staged.write_bytes(download(INDEX_URL))
+        result = read(staged)
+        try:
+            # Publish the complete file atomically without replacing a concurrent winner.
+            path.hardlink_to(staged)
+        except FileExistsError:
+            return read(path)
+        return result
 
 
 def collect(cache, key, cached):
@@ -67,14 +88,7 @@ def main():
     args = parser.parse_args()
     cache = args.cache
     cache.mkdir(parents=True, exist_ok=True)
-    index_path = cache / INDEX
-    snapshot = None if index_path.exists() else download(INDEX_URL)
-    index = load_index(index_path if snapshot is None else io.BytesIO(snapshot))
-    keys = sorted({lookup_key(info) for info in index.values()} - {None})
-    if snapshot is not None:
-        if not keys:
-            raise ValueError("no downloadable x64 AudioSes entries")
-        store(index_path, snapshot)
+    index, keys = collection_index(cache / INDEX)
     cached = {}
     for path in sorted(cache.glob(f"*/{DLL}")):
         data = path.read_bytes()
