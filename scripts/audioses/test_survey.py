@@ -105,6 +105,39 @@ class SymbolTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_non_string_version_is_treated_as_missing(self):
+        info = {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}
+        records = {letter * 64: {"fileInfo": dict(info, version=value)}
+                   for letter, value in (("a", None), ("b", 123), ("c", "10.0.1.2 (build)"))}
+        with tempfile.TemporaryDirectory() as root:
+            cache = Path(root)
+            snapshot = gzip.compress(json.dumps(records).encode())
+            with patch.object(fetch, "download", return_value=snapshot):
+                _, keys = fetch.collection_index(cache / INDEX)
+            self.assertEqual(keys, ["0000000A64"])
+            self.assertEqual((cache / INDEX).read_bytes(), snapshot)
+            rows = survey(cache, False)["rows"]
+            self.assertEqual([row["index_version"] for row in rows], ["", "", "10.0.1.2"])
+
+    def test_failed_collector_adopts_already_published_index(self):
+        info = {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}
+        published = gzip.compress(json.dumps({"a" * 64: {"fileInfo": info}}).encode())
+        missing_timestamp = {"b" * 64: {"fileInfo": {"machineType": 0x8664, "virtualSize": 100}}}
+        for response in (None, {}, [], {"b" * 64: None}, missing_timestamp):
+            with self.subTest(response=response), tempfile.TemporaryDirectory() as root:
+                path = Path(root) / INDEX
+
+                def download(url):
+                    path.write_bytes(published)
+                    if response is None:
+                        raise TimeoutError
+                    return gzip.compress(json.dumps(response).encode())
+
+                with patch.object(fetch, "download", side_effect=download):
+                    _, keys = fetch.collection_index(path)
+                self.assertEqual(keys, ["0000000A64"])
+                self.assertEqual(path.read_bytes(), published)
+
     def test_index_size_limits_before_json_parsing(self):
         record = {"fileInfo": {"machineType": 0x8664, "timestamp": 10, "virtualSize": 100}}
         limit = 512

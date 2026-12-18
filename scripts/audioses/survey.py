@@ -39,13 +39,19 @@ def load_index(path):
     with gzip.open(io.BytesIO(snapshot), "rb") as f:
         expanded = read_index_bytes(f, "expanded")
     rows = json.loads(expanded.decode("utf-8"))
+    if not isinstance(rows, dict):
+        raise ValueError("invalid index object")
     result = {}
     for digest, row in rows.items():
+        if not isinstance(row, dict) or not isinstance(row.get("fileInfo", {}), dict):
+            raise ValueError("invalid index record")
         info = row.get("fileInfo", {})
         if info.get("machineType") != 0x8664:
             continue
         if not re.fullmatch("[0-9a-f]{64}", digest) or info.get("sha256", digest) != digest:
             raise ValueError("invalid index SHA-256")
+        if not isinstance(info.get("version"), str):
+            info["version"] = ""
         result[digest] = info
     if not result:
         raise ValueError("no x64 AudioSes entries")
@@ -54,7 +60,12 @@ def load_index(path):
 
 def lookup_key(info):
     size = info.get("virtualSize")
-    return f"{info['timestamp']:08X}{size:x}" if size else None
+    if not size:
+        return None
+    timestamp = info.get("timestamp")
+    if not isinstance(size, int) or not isinstance(timestamp, int):
+        raise ValueError("invalid index timestamp or image size")
+    return f"{timestamp:08X}{size:x}"
 
 
 def pe_key(pe):
@@ -124,7 +135,7 @@ def survey(cache, include_alternates):
         rows.append(row)
         if digest in index:
             info = index[digest]
-            row.update(index_version=info.get("version", "").partition(" ")[0], lookup=lookup_key(info))
+            row.update(index_version=info["version"].partition(" ")[0], lookup=lookup_key(info))
         try:
             if not (path / DLL).is_file():
                 raise ValueError("missing exact DLL" if row.get("lookup") else "missing index image size")

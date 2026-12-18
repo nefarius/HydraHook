@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import urllib.request
+import zlib
 
 from symbols import image, publics
 from survey import DLL, INDEX, INPUT_ERRORS, PDB, load_index, lookup_key, pe_key
@@ -46,12 +47,15 @@ def collection_index(path):
         return read(path)
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         staged = Path(temp) / path.name
-        staged.write_bytes(download(INDEX_URL))
-        result = read(staged)
         try:
+            staged.write_bytes(download(INDEX_URL))
+            result = read(staged)
             # Publish the complete file atomically without replacing a concurrent winner.
             path.hardlink_to(staged)
-        except FileExistsError:
+        except (OSError, HTTPException, EOFError, zlib.error, ValueError, RecursionError):
+            # A peer may have published while we were downloading or validating.
+            if not path.exists():
+                raise
             return read(path)
         return result
 

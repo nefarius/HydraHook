@@ -24,7 +24,7 @@ python scripts/audioses/survey.py /tmp/audioses-cache --include-alternates --jso
 
 - The collector saves the [Winbindex snapshot](https://winbindex.m417z.com/data/by_filename_compressed/audioses.dll.json.gz) as `<cache>/audioses.json.gz`.
 - Both tools limit the index to 16 MiB compressed and 16 MiB expanded. They reject larger snapshots before parsing JSON.
-- Use a filesystem that supports hard links for the initial download. If two collectors start together, both use the first snapshot published to the cache.
+- Use a filesystem that supports hard links for the initial download. The first collector to publish a valid snapshot pins it for the cache. If another collector's download or validation fails, it uses the pinned snapshot if one is already available. Otherwise, rerun the collector to retry.
 - For each distinct timestamp and image size, it requests one DLL from the [Microsoft symbol server](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols), then the public PDB identified by that DLL.
 - Each pair goes in `<cache>/<lowercase DLL SHA-256>/` as `AudioSes.dll` and `audioses.pdb`. You can supply your own pairs in the same layout.
 - Rerun the collector to resume. It downloads the live index only when `audioses.json.gz` is missing. Use a fresh cache for a new index.
@@ -39,6 +39,7 @@ python scripts/audioses/survey.py /tmp/audioses-cache --include-alternates --jso
 ### Output and exit status
 
 - The JSON records the SHA-256 of the compressed snapshot used for the survey, per-image sources, CodeView identities, PDB hashes, evidence and reasons for unresolved rows.
+- Missing or non-text index versions appear as an empty `index_version`. The image version comes from the DLL's own version resource.
 - The survey exits nonzero if it finds no groups. Check unresolved rows even when the command succeeds.
 
 ## How to read the results
