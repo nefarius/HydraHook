@@ -77,7 +77,7 @@ namespace CoreAudioHooking
 		ProbeScope& operator=(const ProbeScope&) = delete;
 	};
 
-	AudioSesMatch IdentifyAudioSes(UINT_PTR get, UINT_PTR release) noexcept;
+	AudioSesMatch IdentifyAudioSes(UINT_PTR get, UINT_PTR release, std::span<const AudioSesBuild> builds = VerifiedAudioSes) noexcept;
 	bool RecoverLayout(AudioSesMatch match, IAudioRenderClient* render, GUID& identity, HYDRAHOOK_ARC_FORMAT& format) noexcept;
 	void ResetFormats(HYDRAHOOK_ARC_FORMAT mix = {}, AudioSesMatch audioSes = {}) noexcept;
 	void RecordInitialization(IUnknown* client, const WAVEFORMATEX* wave,

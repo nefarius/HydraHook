@@ -51,7 +51,7 @@ namespace CoreAudioHooking
     }
 #endif
 
-    AudioSesMatch IdentifyAudioSes([[maybe_unused]] UINT_PTR get, [[maybe_unused]] UINT_PTR release) noexcept
+    AudioSesMatch IdentifyAudioSes([[maybe_unused]] UINT_PTR get, [[maybe_unused]] UINT_PTR release, [[maybe_unused]] std::span<const AudioSesBuild> builds) noexcept
     {
 #if defined(_M_X64) && !defined(_M_ARM64EC)
         // The worker still owns the probe client. No file, loader or symbol
@@ -67,7 +67,7 @@ namespace CoreAudioHooking
             // A different image can have an unreadable page at a known CodeView RVA.
             __try
             {
-                return MatchAudioSes(static_cast<const BYTE*>(info.lpBaseOfDll), info.SizeOfImage, get, release);
+                return MatchAudioSes(static_cast<const BYTE*>(info.lpBaseOfDll), info.SizeOfImage, get, release, builds);
             }
             __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
                       EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
