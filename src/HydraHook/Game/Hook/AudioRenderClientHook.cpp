@@ -24,11 +24,14 @@ SOFTWARE.
 
 
 #include "AudioRenderClientHook.h"
+#include "Game/AudioSesCatalog.h"
+#include "Game/CompatibilityCatalog.h"
 #include "Exceptions.hpp"
 
 #include <Utils/SrwLock.h>
 #include <array>
 #include <memory>
+#include <type_traits>
 
 using namespace HydraHook::Core::Exceptions;
 using Microsoft::WRL::ComPtr;
@@ -220,11 +223,15 @@ namespace
 		}
 	};
 
+	using ModuleRef = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>;
+	ModuleRef pendingImage(nullptr, FreeLibrary);
 	SRWLOCK formatLock = SRWLOCK_INIT;
 	FormatMap<IUnknown> clients;
 	FormatMap<IAudioRenderClient> services;
 	HYDRAHOOK_ARC_FORMAT defaultMix{};
 	CoreAudioHooking::AudioSesMatch recovery{};
+	hydrahook::catalog::ReadQueue<CoreAudioHooking::AudioSesBuild> audioCatalog;
+	UINT_PTR catalogGet{}, catalogRelease{};
 	std::atomic<UINT64> generation{};
 
 	struct RecoveredStream
@@ -270,12 +277,81 @@ namespace
 
 void CoreAudioHooking::ResetFormats(HYDRAHOOK_ARC_FORMAT mix, AudioSesMatch audioSes) noexcept
 {
+	ModuleRef retired(nullptr, FreeLibrary);
 	SrwExclusiveLock lock(&formatLock);
+	retired.swap(pendingImage);
 	clients = {};
 	services = {};
 	recoveredStreams = {};
+	audioCatalog.Request(false);
 	recovery = audioSes;
 	defaultMix = mix;
+}
+
+std::optional<std::uint64_t> CoreAudioHooking::RequestCatalog(UINT_PTR get, UINT_PTR release) noexcept
+{
+	// Keep the probe's implementation mapped until the reader checks the
+	// system path and both buffer addresses. Release references outside formatLock.
+	HMODULE module{};
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(get), &module))
+		return std::nullopt;
+	ModuleRef image(module, FreeLibrary);
+	SrwExclusiveLock lock(&formatLock);
+	if (recovery)
+		return std::nullopt;
+	image.swap(pendingImage);
+	catalogGet = get;
+	catalogRelease = release;
+	return audioCatalog.Request(true);
+}
+
+void CoreAudioHooking::CatalogStartFailed(std::uint64_t request) noexcept
+{
+	ModuleRef retired(nullptr, FreeLibrary);
+	SrwExclusiveLock lock(&formatLock);
+	audioCatalog.StartFailed(request);
+	if (!audioCatalog.Pending())
+		retired.swap(pendingImage);
+}
+
+void CoreAudioHooking::ReadPendingCatalog() noexcept
+{
+	ModuleRef image(nullptr, FreeLibrary);
+	std::optional<std::uint64_t> request;
+	UINT_PTR get, release;
+	{
+		SrwExclusiveLock lock(&formatLock);
+		request = audioCatalog.Claim();
+		if (request)
+			image.swap(pendingImage);
+		get = catalogGet;
+		release = catalogRelease;
+	}
+	while (request)
+	{
+		std::optional<AudioSesBuild> entry;
+		try
+		{
+			entry = ReadUserAudioCatalog();
+		}
+		catch (const std::exception&)
+		{
+			// Keep the display-only fallback available.
+		}
+		const auto match = entry ? IdentifyAudioSes(get, release, {&*entry, 1}) : AudioSesMatch{};
+		ModuleRef retired(nullptr, FreeLibrary);
+		retired.swap(image);
+		SrwExclusiveLock lock(&formatLock);
+		request = audioCatalog.Finish(*request, match ? entry : std::nullopt);
+		if (request)
+			image.swap(pendingImage);
+		// Finish discards stale results. Borrow only the queue-owned copy,
+		// which stays valid under formatLock until the next ResetFormats.
+		if (audioCatalog.Entry())
+			recovery = {match.base, &*audioCatalog.Entry()};
+		get = catalogGet;
+		release = catalogRelease;
+	}
 }
 
 void CoreAudioHooking::RecordInitialization(IUnknown* client, const WAVEFORMATEX* wave,

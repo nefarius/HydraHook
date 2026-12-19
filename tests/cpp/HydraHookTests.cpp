@@ -14,6 +14,7 @@
 #include "Exceptions.hpp"
 #include "Game/Game.h"
 #include "Game/DxgiCatalog.h"
+#include "Game/AudioSesCatalog.h"
 #include "Utils/Global.h"
 #include "Utils/Hook.h"
 #include "Utils/SrwLock.h"
@@ -1948,7 +1949,7 @@ static void TestDxgiCatalog()
     section.SizeOfRawData = 32;
     section.PointerToRawData = 512;
     section.Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
-    std::array<std::uint8_t, 544> file{};
+    std::array<std::uint8_t, 584> file{};
     const auto writeHeaders = [&]
     {
         std::memcpy(file.data(), &dos, sizeof(dos));
@@ -1972,6 +1973,36 @@ static void TestDxgiCatalog()
     section.Characteristics |= IMAGE_SCN_MEM_EXECUTE;
     writeHeaders();
     Check(!hydrahook::dxgi::ParseCatalog(file), "reject executable catalog sections", __FILE__, __LINE__);
+
+    using namespace CoreAudioHooking;
+    Check(!ParseAudioCatalog(file), "reject DXGI record", __FILE__, __LINE__);
+    section.Misc.VirtualSize = section.SizeOfRawData = 72;
+    writeHeaders();
+    auto build = VerifiedAudioSes[0];
+    const auto parse = [&]
+    {
+        std::memcpy(file.data() + 516, &build, sizeof(build));
+        return ParseAudioCatalog(file);
+    };
+    std::memcpy(file.data() + 512, "HHA1", 4);
+    Check(!parse(), "reject executable AudioSes sections", __FILE__, __LINE__);
+    section.Characteristics &= ~IMAGE_SCN_MEM_EXECUTE;
+    writeHeaders();
+    const auto audio = parse();
+    Check(audio && !std::memcmp(&*audio, &build, sizeof(build)) && !hydrahook::dxgi::ParseCatalog(file),
+        "round trip the isolated AudioSes payload", __FILE__, __LINE__);
+    Check(!ParseAudioCatalog(std::span(file).first(583)), "reject truncated audio record", __FILE__, __LINE__);
+    file[515] = '2';
+    Check(!parse(), "reject unknown audio schema", __FILE__, __LINE__);
+    file[515] = '1';
+    build.renderTable = build.imageSize - 8;
+    Check(!parse(), "reject incomplete render table", __FILE__, __LINE__);
+    build = VerifiedAudioSes[0];
+    build.layout.format = build.layout.parent;
+    Check(!parse(), "reject overlapping fields", __FILE__, __LINE__);
+    build = VerifiedAudioSes[0];
+    build.codeView[0] = 0;
+    Check(!parse(), "require RSDS", __FILE__, __LINE__);
 }
 
 static void TestDxgiCatalogReadQueue()
@@ -2303,7 +2334,8 @@ static void TestD3D12ResizeQueues(const hydrahook::dxgi::CatalogEntry* candidate
         checkRgb(DXGI_FORMAT_R16G16B16A16_FLOAT, 8, halfBytes, 1, 1, halfExpected);
     }
 
-int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery);
+int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery,
+                      const CoreAudioHooking::AudioSesBuild* candidate = nullptr);
 
 static bool WaitForAudioHooks(HMODULE host)
 {
@@ -2315,6 +2347,26 @@ void RunAudioDspTests();
 
 int main(int argc, char** argv)
 {
+    if (argc == 3 && (std::strcmp(argv[1], "--verify-audioses-catalog") == 0 ||
+        std::strcmp(argv[1], "--check-unsigned-audioses-catalog") == 0))
+    {
+        const std::filesystem::path path(argv[2]);
+        const auto candidate = CoreAudioHooking::ReadAudioCandidate(path);
+        if (!candidate || CoreAudioHooking::ReadSignedAudioCatalog(path))
+        {
+            std::fputs("Expected a readable unsigned AudioSes catalog candidate\n", stderr);
+            return 1;
+        }
+        if (std::strcmp(argv[1], "--verify-audioses-catalog") == 0)
+            return RunCoreAudioTests(WaitForAudioHooks, true, &*candidate) == 0 ? 0 : 1;
+        return 0;
+    }
+    if (argc == 4 && std::strcmp(argv[1], "--check-signed-audioses-catalog") == 0)
+    {
+        const auto candidate = CoreAudioHooking::ReadAudioCandidate(argv[2]);
+        const auto trusted = CoreAudioHooking::ReadSignedAudioCatalog(argv[3]);
+        return candidate && trusted && !std::memcmp(&*candidate, &*trusted, sizeof(*candidate)) ? 0 : 1;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--verify-arc-recovery") == 0)
         return RunCoreAudioTests(WaitForAudioHooks, true) == 0 ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--d3d12-resize-queues") == 0)
@@ -2352,6 +2404,8 @@ int main(int argc, char** argv)
     {
         std::fputs(
             "Usage: HydraHookTests.exe [--verify-arc-recovery | --d3d12-resize-queues | --verify-dxgi-catalog <file> | "
+            "--verify-audioses-catalog <file> | --check-unsigned-audioses-catalog <file> | "
+            "--check-signed-audioses-catalog <candidate> <signed> | "
             "--check-unsigned-dxgi-catalog <file> | --check-signed-dxgi-catalog <candidate> <signed>]\n", stderr);
         return 2;
     }

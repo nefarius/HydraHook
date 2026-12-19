@@ -51,32 +51,39 @@ namespace CoreAudioHooking
     }
 #endif
 
-    AudioSesMatch IdentifyAudioSes([[maybe_unused]] UINT_PTR get, [[maybe_unused]] UINT_PTR release) noexcept
+    AudioSesMatch IdentifyAudioSes([[maybe_unused]] UINT_PTR get, [[maybe_unused]] UINT_PTR release,
+                                   [[maybe_unused]] std::span<const AudioSesBuild> builds) noexcept
     {
 #if defined(_M_X64) && !defined(_M_ARM64EC)
-        // The worker still owns the probe client. No file, loader or symbol
+        // Keep the image alive even if the probe has already closed. No loader or symbol
         // operations are needed on the audio thread.
         WCHAR path[MAX_PATH]{};
         const auto length = GetSystemDirectoryW(path, ARRAYSIZE(path));
         if (!length || length >= ARRAYSIZE(path) || wcscat_s(path, L"\\AudioSes.dll"))
             return {};
-        const HMODULE module = GetModuleHandleW(path);
+        HMODULE module{};
+        if (!GetModuleHandleExW(0, path, &module))
+            return {};
+        AudioSesMatch result{};
         MODULEINFO info{};
-        if (module && GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info)))
+        if (GetModuleInformation(GetCurrentProcess(), module, &info, sizeof(info)))
         {
             // A different image can have an unreadable page at a known CodeView RVA.
             __try
             {
-                return MatchAudioSes(static_cast<const BYTE*>(info.lpBaseOfDll), info.SizeOfImage, get, release);
+                result = MatchAudioSes(static_cast<const BYTE*>(info.lpBaseOfDll), info.SizeOfImage, get, release, builds);
             }
             __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
                       EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
             {
-                return {};
+                result = {};
             }
         }
-#endif
+        FreeLibrary(module);
+        return result;
+#else
         return {};
+#endif
     }
 
     bool RecoverLayout([[maybe_unused]] AudioSesMatch match, [[maybe_unused]] IAudioRenderClient* render,
