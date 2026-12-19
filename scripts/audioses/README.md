@@ -82,9 +82,18 @@ The command prints an unverified C++ initializer to stdout. It checks the DLL ha
 
 Run `python scripts/audioses/candidate.py --payload <hash-directory>` to print the same descriptor as a 144-character HHA1 hex record. Review the evidence and confirm the installed AudioSes.dll hash on the trusted x64 Windows verifier. Never replace the system DLL for testing.
 
-Dispatch **Publish verified DXGI or AudioSes catalog entry** from master, choose `audioses` and paste the hex into `audioses_payload`. The workflow requires a runner labeled `hydrahook-audioses-catalog` with that exact build and a working default playback endpoint. The runner receives no signing credentials. To rehearse locally, run from the repository root in PowerShell 7 with MSVC installed.
+Dispatch **Publish verified DXGI or AudioSes catalog entry** from master, choose `audioses` and paste the hex into `audioses_payload`. The workflow requires a runner labeled `hydrahook-audioses-catalog` with that exact build and a working default playback endpoint. The runner receives no signing credentials.
+
+To rehearse locally, use PowerShell 7.4+ in the VS 2026 x64 developer environment with the C++ toolset and Windows SDK installed. Run from the repository root with Python 3.11+ and replace the example directory with the matching DLL/PDB pair from the survey cache.
 
 ```powershell
+git submodule update --init --recursive
+./prepare-deps.bat x64
+msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 /p:VcpkgManifestInstall=false '/t:tests\HydraHookTests'
+
+python -m pip install -r scripts/audioses/requirements.txt
+$hashDirectory = 'C:\audioses-cache\<hash-directory>'
+$payload = python scripts/audioses/candidate.py --payload $hashDirectory
 $entry = & ./.github/scripts/New-CompatibilityCatalog.ps1 -AudioSesPayload $payload -OutputDirectory candidate
 & ./bin/x64/HydraHookTests.exe --verify-audioses-catalog $entry.FullName
 ```

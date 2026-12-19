@@ -33,7 +33,7 @@ on:
         default: hosted
 
 concurrency:
-  group: compatibility-catalog-publish
+  group: compatibility-catalog-publish-${{ inputs.catalog }}
   cancel-in-progress: false
 
 permissions:

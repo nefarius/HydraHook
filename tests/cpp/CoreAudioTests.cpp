@@ -160,6 +160,28 @@ namespace
         CHECK_AUDIO(!HydraHookEngineGetARCFormat(render, &format));
     }
 
+    void TestCatalogProbeLifetime()
+    {
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        using namespace CoreAudioHooking;
+        const auto probe = LoadLibraryExW(L"AudioSes.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!probe)
+            return;
+        ResetFormats();
+        const auto address = reinterpret_cast<UINT_PTR>(probe);
+        const auto first = RequestCatalog(address, address);
+        const auto latest = RequestCatalog(address, address);
+        CHECK_AUDIO(first && latest && first != latest);
+        FreeLibrary(probe);
+        if (first)
+            CatalogStartFailed(*first);
+        CHECK_AUDIO(GetModuleHandleW(L"AudioSes.dll") == probe);
+        if (latest)
+            CatalogStartFailed(*latest);
+        ResetFormats();
+#endif
+    }
+
     void TestRecovery()
     {
         using namespace CoreAudioHooking;
@@ -631,6 +653,7 @@ int RunCoreAudioTests(bool (*waitForRunning)(HMODULE), bool verifyRecovery,
     HydraHookProcessAudioStop(nullptr);
     TestFormats();
     TestFormatLookup();
+    TestCatalogProbeLifetime();
     TestRecovery();
     TestCallResult();
     const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

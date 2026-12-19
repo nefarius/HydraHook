@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "Wintrust.lib")
@@ -181,7 +182,8 @@ namespace hydrahook::catalog
 				OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 			if (handle == INVALID_HANDLE_VALUE)
 				return std::nullopt;
-			directories.emplace_back(handle, CloseHandle);
+			decltype(directories)::value_type owner(handle, CloseHandle);
+			directories.push_back(std::move(owner));
 			FILE_ATTRIBUTE_TAG_INFO attributes{};
 			if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
 				!(attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
