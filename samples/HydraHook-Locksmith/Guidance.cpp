@@ -118,6 +118,15 @@ namespace locksmith
 			Reset();
 			return;
 		}
+		// A lock reset can return to identical pins. Let the player retry
+		// inconclusive taps without forgetting confirmed breaks or effects.
+		if (key == 'R' && canRetryProbes_)
+		{
+			for (auto& states : model_.unchanged)
+				states.clear();
+			plannedFrom_.clear();
+			canRetryProbes_ = false;
+		}
 		if ((key == 'A' || key == 'D') && stable_ && !probe_)
 			probe_ = Probe{*stable_, stable_->selected * 2 + (key == 'D'), time};
 		else
@@ -135,6 +144,7 @@ namespace locksmith
 		if (move.plate < model_.plateCount && move.positions.size() == model_.plateCount && !model_.actions[id])
 		{
 			model_.blocked[id].insert(move.positions);
+			model_.unchanged[id].erase(move.positions);
 			++model_.breaks[id];
 			plannedFrom_.clear();
 		}
@@ -157,7 +167,7 @@ namespace locksmith
 				return;
 			if (!model_.actions[id])
 			{
-				model_.blocked[id].insert(after.positions);
+				model_.unchanged[id].insert(after.positions);
 				plannedFrom_.clear();
 			}
 		}
@@ -174,6 +184,7 @@ namespace locksmith
 				else if (model_.actions[id]->offsets != offsets)
 					model_.actions[id].reset();
 				model_.blocked[id].clear();
+				model_.unchanged[id].clear();
 				model_.breaks[id] = 0;
 				plannedFrom_.clear();
 			}
@@ -184,6 +195,7 @@ namespace locksmith
 	void Learner::Plan(const State& state, std::stop_token stop)
 	{
 		plannedFrom_ = state;
+		canRetryProbes_ = false;
 		next_.reset();
 		remaining_ = 0;
 		searchFailure_.reset();
@@ -239,6 +251,7 @@ namespace locksmith
 		std::vector<PositionToProbe> frontier{{state, {}}};
 		const bool recovering = std::ranges::any_of(model_.breaks, [](unsigned count) { return count != 0; });
 		std::optional<std::tuple<bool, int, unsigned, int>> retryRisk;
+		bool sawUnchanged = false;
 		for (std::size_t i = 0; i < frontier.size() && !stop.stop_requested(); ++i)
 		{
 			const auto current = frontier[i];
@@ -249,6 +262,11 @@ namespace locksmith
 				const int dest = current.state[action / 2] + (action % 2 ? -1 : 1);
 				if (!model_.actions[action] && dest >= -3 && dest <= 3 && !model_.blocked[action].contains(current.state))
 				{
+					if (model_.unchanged[action].contains(current.state))
+					{
+						sawUnchanged = true;
+						continue;
+					}
 					const auto breaks = model_.breaks[action];
 					// The selected pin is already checked. Any other pin at a limit
 					// could reject the tap through an as-yet unknown link.
@@ -276,6 +294,7 @@ namespace locksmith
 					frontier.push_back({std::move(*adjacent), current.first.value_or(known[iAction])});
 			}
 		}
+		canRetryProbes_ = !next_ && sawUnchanged && !stop.stop_requested();
 	}
 
 	std::optional<LearningView> Learner::Observe(const vision::Reading& reading, Time time, std::stop_token stop, bool replacingPick)
@@ -322,6 +341,7 @@ namespace locksmith
 			if (plannedFrom_ != sample.positions)
 				Plan(sample.positions, stop);
 			view.searchFailure = searchFailure_;
+			view.canRetryProbes = canRetryProbes_;
 			view.failedModel = failedModel_;
 			if (next_)
 			{

@@ -460,6 +460,72 @@ namespace
 			"the learner solves a four-plate lock using an observed effect");
 	}
 
+	void TestExhaustedDoorProbes()
+	{
+		using namespace std::chrono_literals;
+		Learner learner;
+		Learner::Time time{};
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 3, 3, 3, 3}, 4};
+		const auto settle = [&] {
+			(void)learner.Observe(reading, time += 400ms);
+			return learner.Observe(reading, time += 400ms);
+		};
+		const auto probe = [&](std::size_t plate, char key, bool broke) {
+			reading.selected = plate;
+			const auto view = settle();
+			Check(view && view->hint == Hint{plate, plate, key, 0} && !view->canRetryProbes,
+				"try each available direction before suggesting a reset");
+			learner.Key(key, time);
+			if (broke)
+			{
+				learner.PickBroke({reading.positions, plate, key});
+				reading.selected = 4;
+			}
+			return settle();
+		};
+		probe(0, 'A', false);
+		probe(0, 'D', true);
+		probe(1, 'D', false);
+		probe(2, 'D', true);
+		probe(3, 'D', false);
+		const auto exhausted = probe(4, 'D', false);
+		Check(exhausted && !exhausted->hint && exhausted->canRetryProbes && exhausted->learned == 0 &&
+			!exhausted->searchFailure && settle() == exhausted, "no automatic retries on the five-plate door");
+		AutoRun run;
+		run.Start();
+		Check(!run.Step(reading, exhausted, time, time, true) && !run.Active(), "exhaustion stops auto mode");
+		learner.Key('R', time);
+		Check(!learner.Observe(reading, time += 200ms), "reset requires a new stable reading");
+		// After a break, prefer moving boundary pins before the interior pin.
+		probe(1, 'D', true);
+		probe(3, 'D', true);
+		probe(4, 'D', true);
+		const auto allBroken = probe(0, 'A', true);
+		Check(allBroken && !allBroken->hint && !allBroken->canRetryProbes, "no retry offered for confirmed breaks");
+		learner.Key('R', time);
+		Check(settle() == allBroken, "reset does not reopen confirmed breaks on identical pins");
+
+		// Learn 1D at the boundary, where it cannot be used a second time.
+		learner.Reset();
+		reading.selected = 0;
+		(void)settle();
+		learner.Key('D', time);
+		reading.positions[0] = -3;
+		(void)settle();
+		probe(0, 'A', false);
+		for (std::size_t i = 1; i < 5; ++i)
+			probe(i, 'D', false);
+		learner.Key('R', time);
+		reading.selected = 0;
+		const auto retry = settle();
+		Check(retry && retry->learned == 1 && retry->hint == Hint{0, 0, 'A', 0},
+			"retry retains the measured effect");
+		learner.Key('A', time);
+		reading.positions[0] = -2;
+		const auto moved = settle();
+		Check(moved && moved->learned == 2, "a successful retry teaches the previously unchanged action");
+	}
+
 	void TestAutoRun()
 	{
 		using namespace std::chrono_literals;
@@ -740,6 +806,7 @@ int main()
 	TestImageRecognition();
 	TestGuidance();
 	TestLearning();
+	TestExhaustedDoorProbes();
 	TestAutoRun();
 	TestAutoInputLimits();
 	TestAutoPickRecovery();

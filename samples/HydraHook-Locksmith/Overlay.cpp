@@ -81,6 +81,11 @@ namespace locksmith
 				std::snprintf(instruction, sizeof(instruction), "%s", message);
 			}
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
+			if (view.canRetryProbes)
+			{
+				std::snprintf(instruction, sizeof(instruction), "No new moves");
+				controls = "R to reset and retry  |  Picks at risk";
+			}
 			auto* font = ImGui::GetFont();
 			constexpr float titleSize = 20.0f, instructionSize = 23.0f, controlsSize = 15.0f;
 			const float textWidth = (std::max)({

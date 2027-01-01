@@ -49,6 +49,7 @@ namespace locksmith
 		std::size_t plateCount = 0;
 		std::size_t learned = 0;
 		bool settling = false;
+		bool canRetryProbes = false;
 		std::optional<State> expectedMove{};
 		std::optional<SolveStatus> searchFailure{};
 		std::string failedModel{};
@@ -130,6 +131,7 @@ namespace locksmith
 		{
 			std::array<std::optional<Action>, vision::MaxPlates * 2> actions;
 			std::array<std::set<State>, vision::MaxPlates * 2> blocked;
+			std::array<std::set<State>, vision::MaxPlates * 2> unchanged;
 			std::array<unsigned, vision::MaxPlates * 2> breaks{};
 			std::size_t plateCount = 0;
 		};
@@ -140,6 +142,7 @@ namespace locksmith
 		std::optional<Probe> probe_;
 		State plannedFrom_;
 		std::optional<ActionId> next_;
+		bool canRetryProbes_ = false;
 		std::size_t remaining_ = 0;
 		std::optional<SolveStatus> searchFailure_;
 		std::string failedModel_;
