@@ -64,6 +64,8 @@ namespace locksmith
 	bool VerifySolution(const Topology& topology, const State& initial, std::span<const ActionId> moves);
 
 	// Zero-based selected plate and target plate for each action in topology order.
+	// Navigation borrows the mapping. Keep its storage valid for the lifetime
+	// of each Navigation copy, including the entire synchronous Solve call.
 	struct Navigation
 	{
 		std::size_t selected;
