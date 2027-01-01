@@ -37,6 +37,9 @@ namespace locksmith
 			Time captured, bool broke, bool replacing)
 		{
 			using vision::Status;
+			// A confirmed replacement may outlast the cached marker. Never
+			// republish instructions until auto mode finishes recovery.
+			recovering_ = replacing && (broke || recovering_);
 			if (reading.status == Status::UnsupportedFrame ||
 				(reading.status == Status::NoMatch && !reading.pickCounter) ||
 				(reading.status == Status::Recognized && !live && !replacing &&
@@ -45,17 +48,19 @@ namespace locksmith
 				progress_.reset();
 				return;
 			}
-			if (progress_ && (captured >= expires_ ||
+			if (progress_ && (captured >= expires_ || (progress_->broken && !recovering_) ||
 				(reading.status == Status::Recognized && reading.positions.size() != progress_->plateCount)))
 				progress_.reset();
 
-			if (progress_ && replacing && (broke || progress_->broken))
+			if (recovering_)
 			{
-				progress_->broken = true;
-				progress_->marker.reset();
-				progress_->remaining = 0;
-				if (reading.pickCounter)
+				if (live || reading.pickCounter || reading.status == Status::Recognized)
+				{
+					progress_ = OverlayProgress{live ? live->plateCount : reading.positions.size(), 0, 0, {}, true};
 					expires_ = captured + Lifetime;
+				}
+				else
+					progress_.reset();
 				return;
 			}
 			if (live && !live->settling)
@@ -86,5 +91,6 @@ namespace locksmith
 		static constexpr auto Lifetime = std::chrono::milliseconds(800);
 		std::optional<OverlayProgress> progress_;
 		Time expires_{};
+		bool recovering_ = false;
 	};
 }

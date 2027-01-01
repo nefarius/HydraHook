@@ -75,10 +75,21 @@ namespace
 		lock.positions.push_back(1);
 		display.Observe(lock, {}, start + 2200ms, false, false);
 		Check(!display.Visible(start + 2200ms), "a different plate count drops the marker");
-		lock.positions = State(5, 0);
+		lock.positions = {1, 0, 0, 0, 0};
 		display.Observe(lock, live, start + 2400ms, false, false);
+		lock.positions = State(5, 0);
 		display.Observe(lock, {}, start + 2600ms, false, false);
 		Check(!display.Visible(start + 2600ms), "solved pins hide stale guidance");
+
+		lock.positions[0] = 1;
+		display.Observe(lock, live, start + 3s, false, false);
+		display.Observe(lock, next, start + 4s, true, true);
+		panel = display.Visible(start + 4s);
+		Check(panel && panel->broken && !panel->marker && panel->Waiting(next),
+			"a break confirmed after expiry suppresses even a fresh hint");
+		display.Observe(lock, next, start + 5s, false, true);
+		panel = display.Visible(start + 5s);
+		Check(panel && panel->broken && !panel->marker, "recovery survives a second display timeout");
 	}
 
 	void TestCaptureCadence()

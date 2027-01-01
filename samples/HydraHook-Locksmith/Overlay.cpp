@@ -61,7 +61,9 @@ namespace locksmith
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
 			if (waiting)
 			{
-				if (progress.remaining)
+				if (progress.broken)
+					std::snprintf(title, sizeof(title), "Pick recovery");
+				else if (progress.remaining)
 					std::snprintf(title, sizeof(title), "Solving  |  %zu move%s left", progress.remaining,
 						progress.remaining == 1 ? "" : "s");
 				else
