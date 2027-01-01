@@ -244,6 +244,9 @@ static void D3D12_ReleaseQueueMaps()
 static Hook<CallConvention::stdcall_t, VOID, UINT> g_exitProcessHook;
 static Hook<CallConvention::stdcall_t, void, int> g_postQuitMessageHook;
 static Hook<CallConvention::stdcall_t, BOOL, HMODULE> g_freeLibraryHook;
+// PostQuitMessage waits for the worker and cannot participate in its callback
+// drain. Explicit unload must still wait for the quit handler to return.
+static SRWLOCK g_quitHandlerLock = SRWLOCK_INIT;
 static std::atomic<HMODULE> g_freeLibraryTarget{nullptr};
 static std::atomic<HMODULE> g_freeLibraryHost{nullptr};
 
@@ -518,7 +521,8 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	else if (origin == ShutdownOrigin::PostQuitMessageHook)
 	{
 		g_exitProcessHook.remove_nothrow();
-		g_freeLibraryHook.remove_nothrow();
+		// Keep FreeLibrary interception live even while waiting for a rehook.
+		g_postQuitMessageHook.remove_nothrow();
 	}
 	else if (origin == ShutdownOrigin::FreeLibraryHook)
 	{
@@ -575,7 +579,7 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 			if (logger)
 				logger->error("Thread hasn't finished clean-up within expected time, unhook incomplete");
 		}
-		else if (origin == ShutdownOrigin::FreeLibraryHook)
+		else if (origin == ShutdownOrigin::FreeLibraryHook || origin == ShutdownOrigin::PostQuitMessageHook)
 		{
 			if (logger)
 				logger->error("Thread hasn't finished clean-up within expected time, unload incomplete");
@@ -593,7 +597,7 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 		break;
 	default:
 		if (origin != ShutdownOrigin::DllMainProcessDetach && origin != ShutdownOrigin::ManualUnhook
-			&& origin != ShutdownOrigin::FreeLibraryHook)
+			&& origin != ShutdownOrigin::FreeLibraryHook && origin != ShutdownOrigin::PostQuitMessageHook)
 		{
 			TerminateThread(engine->EngineThread, 0);
 		}
@@ -723,25 +727,6 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	}
 
 	/*
-	 * Hooking PostQuitMessage in addition to ExitProcess should be practically
-	 * more reliable since a game is expected to have at least one main window
-	 * which _should_ receive the WM_QUIT message upon application shutdown.
-	 */
-	try
-	{
-		if (!engine->EngineConfig.Shutdown.DisableThreadQuitMonitoring && !g_postQuitMessageHook.is_applied())
-		g_postQuitMessageHook.apply((size_t)PostQuitMessage, [](int nExitCode)
-		{
-			PerformShutdownCleanup(engine, ShutdownOrigin::PostQuitMessageHook);
-			g_postQuitMessageHook.call_orig(nExitCode);
-		});
-	}
-	catch (DetourException& ex)
-	{
-		logger->error("Failed to hook PostQuitMessage: {}", ex.what());
-	}
-
-	/*
 	 * Hooking FreeLibrary allows detection of explicit host-initiated DLL unload.
 	 * When the host calls FreeLibrary on our module, we perform graceful shutdown
 	 * before the actual unload, avoiding loader-lock and termination race issues.
@@ -761,7 +746,10 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					// Look up the engine in the destruction path. Other FreeLibrary calls
 					// can safely inspect the published module identity without an engine pointer.
 					if (HydraHookEngineDestroyBeforeUnload(g_freeLibraryHost.load(std::memory_order_relaxed),
-						[]() noexcept { return g_freeLibraryHook.remove_nothrow(); }) != HYDRAHOOK_ERROR_NONE)
+						[]() noexcept {
+							SrwTryExclusiveLock quit(&g_quitHandlerLock);
+							return quit && g_postQuitMessageHook.remove_nothrow() && g_freeLibraryHook.remove_nothrow();
+						}) != HYDRAHOOK_ERROR_NONE)
 					{
 						SetLastError(ERROR_BUSY);
 						return FALSE;
@@ -779,6 +767,22 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	catch (DetourException& ex)
 	{
 		logger->error("Failed to hook FreeLibrary: {}", ex.what());
+	}
+
+	// Install last so an early thread quit already has an explicit unload path.
+	try
+	{
+		if (!engine->EngineConfig.Shutdown.DisableThreadQuitMonitoring && !g_postQuitMessageHook.is_applied())
+			g_postQuitMessageHook.apply((size_t)PostQuitMessage, [](int nExitCode)
+			{
+				SrwSharedLock quit(&g_quitHandlerLock);
+				g_postQuitMessageHook.call_orig(nExitCode);
+				PerformShutdownCleanup(engine, ShutdownOrigin::PostQuitMessageHook);
+			});
+	}
+	catch (DetourException& ex)
+	{
+		logger->error("Failed to hook PostQuitMessage: {}", ex.what());
 	}
 
 #pragma region D3D9
@@ -2211,7 +2215,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	const bool postQuit = ipcOrigin == HydraHookIpcShutdownOriginPostQuitMessage;
 	const bool rehookAllowed = !engine->RehookDisabled.load(std::memory_order_acquire)
 		&& engine->RehookWait != nullptr
-		&& (manualUnhook || (postQuit && HydraHookPinWorkerModule()));
+		&& (manualUnhook || (postQuit && g_freeLibraryHook.is_applied()));
 	if (rehookAllowed)
 		ipcFlags |= HydraHookIpcFlagRehookSupported;
 	if ((ipcFlags & HydraHookIpcFlagRehookSupported) != 0)
@@ -2222,7 +2226,9 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 	HydraHookLoggingDisableAsync();
 
-	if (engine->FreeLibraryHookActive.load(std::memory_order_acquire)
+	// A thread quit does not release the host's LoadLibrary reference. Keep
+	// it across rehooks and let the host's explicit FreeLibrary balance it.
+	if (postQuit || engine->FreeLibraryHookActive.load(std::memory_order_acquire)
 		|| engine->SkipDllUnloadOnExit.load(std::memory_order_acquire))
 	{
 		ExitThread(0);

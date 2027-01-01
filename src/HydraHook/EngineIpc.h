@@ -7,7 +7,7 @@
  * event Local\\HydraHook.Rehook.\<pid\>.\<hostInstanceHex16\>. Readers (HydraHook
  * Manager) open the section read-only. The rehook event is waited on with the
  * process thread pool only while the engine is stopped for a recoverable
- * reason, so a pinned DLL can be restarted without LoadLibrary.
+ * reason, so a stopped DLL can be restarted without LoadLibrary.
  *
  * Layout (little-endian, natural alignment, 64 bytes):
  *   0  uint32 Magic              0x534B4848 ('HHKS')

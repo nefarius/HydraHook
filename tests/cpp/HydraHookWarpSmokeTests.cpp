@@ -3,6 +3,7 @@
 #include <dxgi1_2.h>
 
 #include <HydraHook/Engine/HydraHookCore.h>
+#include "../../src/HydraHook/EngineIpc.h"
 
 #include <cstdio>
 #include <cstring>
@@ -76,6 +77,64 @@ namespace
         Check(GetExitCodeThread(thread, &result) != 0, "get unload thread exit code");
         CloseHandle(thread);
         return result;
+    }
+
+    DWORD WINAPI QuitSplashThread(LPVOID)
+    {
+        MSG msg{};
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+        PostQuitMessage(42);
+        return PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)
+            && msg.message == WM_QUIT && msg.wParam == 42;
+    }
+
+    bool StopOnThreadQuit(HMODULE host, bool requestRehook)
+    {
+        const HANDLE splash = CreateThread(nullptr, 0, QuitSplashThread, nullptr, 0, nullptr);
+        if (!splash)
+            return false;
+        DWORD result = 0;
+        const bool forwarded = WaitForSingleObject(splash, 15000) == WAIT_OBJECT_0
+            && GetExitCodeThread(splash, &result) && result == TRUE;
+        CloseHandle(splash);
+        if (!forwarded || GetModuleHandleW(L"HydraHookTestHost.dll") != host)
+            return false;
+
+        wchar_t stateName[96]{}, eventName[96]{};
+        HydraHookIpcFormatNames(GetCurrentProcessId(), reinterpret_cast<std::uintptr_t>(host),
+                                stateName, 96, eventName, 96);
+        const HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, stateName);
+        if (!mapping)
+            return false;
+        const auto* status = static_cast<const HydraHookIpcStatus*>(
+            MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(HydraHookIpcStatus)));
+        const bool stopped = status && status->State == HydraHookIpcStateStopped
+            && status->ShutdownOrigin == HydraHookIpcShutdownOriginPostQuitMessage
+            && (status->Flags & HydraHookIpcFlagRehookSupported) != 0;
+        if (status)
+            UnmapViewOfFile(status);
+        CloseHandle(mapping);
+        if (!stopped || !requestRehook)
+            return stopped;
+
+        const HANDLE event = OpenEventW(EVENT_MODIFY_STATE, FALSE, eventName);
+        if (!event)
+            return false;
+        const bool signaled = SetEvent(event) != FALSE;
+        CloseHandle(event);
+        return signaled;
+    }
+
+    bool WaitForPresent(IDXGISwapChain* chain, const HydraHookTestState* state, LONG previous)
+    {
+        const ULONGLONG deadline = GetTickCount64() + 20000;
+        while (GetTickCount64() < deadline)
+        {
+            if (SUCCEEDED(chain->Present(0, 0)) && state->presentPost > previous)
+                return true;
+            Sleep(50);
+        }
+        return false;
     }
 }
 
@@ -271,13 +330,13 @@ int main()
         Check(state->resizePost > resizePostBefore, "post-ResizeBuffers fires after rehook");
     }
 
-    if (swapChain != nullptr)
-        swapChain->Release();
-    if (context != nullptr)
-        context->Release();
-    if (device != nullptr)
-        device->Release();
-    DestroyWindow(window);
+    // A splash thread can quit while the game's render loop continues.
+    const LONG beforeQuit = state->presentPost;
+    if (!swapChain || !StopOnThreadQuit(host, true) || !WaitForPresent(swapChain, state, beforeQuit))
+    {
+        Check(false, "premature WM_QUIT allows IPC rehook and resumes Present callbacks");
+        return 1;
+    }
 
     static volatile LONG detachResult = -1;
     using SetDetachResultFn = void (*)(volatile LONG*);
@@ -302,6 +361,29 @@ int main()
     Check(GetModuleHandleW(L"HydraHookTestHost.dll") == nullptr, "host unloaded");
     Check(detachResult == HYDRAHOOK_ERROR_INVALID_HMODULE_HANDLE,
           "FreeLibrary destroys the engine before DLL_PROCESS_DETACH");
+
+    if (GetModuleHandleW(L"HydraHookTestHost.dll") != nullptr)
+        return 1;
+    const HMODULE reloaded = LoadHost();
+    const auto freshState = reloaded ? reinterpret_cast<GetStateFn>(
+        GetProcAddress(reloaded, "HydraHookTest_GetState")) : nullptr;
+    const auto* fresh = freshState ? freshState() : nullptr;
+    if (!fresh || fresh->preUnhook != 0 || !WaitForPresent(swapChain, fresh, 0))
+    {
+        Check(false, "same-path reload creates a fresh host with working Present callbacks");
+        return 1;
+    }
+    // Ejection must also work before the watcher has signaled the rehook event.
+    Check(StopOnThreadQuit(reloaded, false), "second quit leaves a recoverable stopped host");
+    Check(TryUnloadHost(reloaded) == TRUE, "eject while stopped");
+    Check(GetModuleHandleW(L"HydraHookTestHost.dll") == nullptr, "stopped host unloaded");
+
+    swapChain->Release();
+    if (context != nullptr)
+        context->Release();
+    if (device != nullptr)
+        device->Release();
+    DestroyWindow(window);
 
     if (d3d12Module != nullptr)
         FreeLibrary(d3d12Module);
