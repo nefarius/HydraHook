@@ -43,6 +43,42 @@ namespace locksmith
 		std::vector<ActionId> moves_;
 	};
 
+	enum class Confirmation { None, Auto, Resume };
+
+	class AutoConfirmation
+	{
+	public:
+		using Time = std::chrono::steady_clock::time_point;
+
+		Confirmation Pending(Time now) const { return now < deadline_ ? pending_ : Confirmation::None; }
+
+		// An unreadable frame cannot contradict a pending request. It also
+		// cannot supply a hint, so the existing request deadline still applies.
+		static bool Mismatch(const vision::Reading& reading, std::size_t confirmedDimPlates)
+		{
+			return reading.status == vision::Status::Recognized &&
+				confirmedDimPlates != (reading.allIconsDim ? reading.positions.size() : 0);
+		}
+
+		// Called once per shortcut press, never on a held key.
+		bool Press(bool dim, bool resume, Time now)
+		{
+			const auto action = resume ? Confirmation::Resume : Confirmation::Auto;
+			if (!dim || Pending(now) == action)
+			{
+				pending_ = Confirmation::None;
+				return true;
+			}
+			pending_ = action;
+			deadline_ = now + std::chrono::seconds(5);
+			return false;
+		}
+
+	private:
+		Confirmation pending_ = Confirmation::None;
+		Time deadline_{};
+	};
+
 	struct LearningView
 	{
 		std::optional<Hint> hint{};
@@ -50,6 +86,8 @@ namespace locksmith
 		std::size_t learned = 0;
 		bool settling = false;
 		bool canRetryProbes = false;
+		bool allIconsDim = false;
+		Confirmation confirmation = Confirmation::None;
 		std::optional<State> expectedMove{};
 		std::optional<SolveStatus> searchFailure{};
 		std::string failedModel{};
@@ -61,7 +99,7 @@ namespace locksmith
 	{
 	public:
 		using Time = std::chrono::steady_clock::time_point;
-		void Start();
+		void Start(std::size_t confirmedDimPlates = 0);
 		void Stop() { active_ = false; }
 		bool Active() const { return active_; }
 		bool InputLimitReached() const { return inputLimitReached_; }
@@ -95,6 +133,7 @@ namespace locksmith
 		std::size_t selectionInputs_ = 0;
 		bool inputLimitReached_ = false;
 		unsigned breaks_ = 0;
+		std::size_t confirmedDimPlates_ = 0;
 		bool active_ = false;
 		bool replacingPick_ = false;
 		bool breakConfirmed_ = false;

@@ -227,7 +227,7 @@ namespace
 			const auto cropped = ReadLock({region.width, region.height, cropPitch, crop, region.x, region.y});
 			Check(full.status == cropped.status && full.confidence == cropped.confidence &&
 				full.positions == cropped.positions && full.selected == cropped.selected &&
-				full.pickCounter == cropped.pickCounter, "regional recognition matches the full image");
+				full.allIconsDim == cropped.allIconsDim && full.pickCounter == cropped.pickCounter, "regional recognition matches the full image");
 			return full;
 		};
 		Check(ReadCompared().status == Status::NoMatch, "blank frame never exposes a puzzle");
@@ -279,6 +279,27 @@ namespace
 			paint(point, 1, {135, 150, 174});
 		const auto selected = ReadCompared();
 		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
+
+		Check(!selected.allIconsDim, "missing difficulty HUD is not zero difficulty");
+		const auto icon = [&](int x, std::uint8_t shade) {
+			for (int y = 185; y <= 197; ++y)
+				for (int dx = -4; dx <= 4; ++dx)
+				{
+					const bool solid = y >= 191 || y == 185 || std::abs(dx) == 3;
+					std::fill_n(pixels.data() + pitch * y + (x + dx) * 3, 3, solid ? shade : 12);
+				}
+		};
+		for (int x : {1615, 1638, 1661, 1684})
+			icon(x, 63);
+		Check(ReadCompared().allIconsDim, "all four dim padlocks warn in full and regional frames");
+		for (int x : {1615, 1638, 1661, 1684})
+		{
+			icon(x, 235);
+			Check(!ReadCompared().allIconsDim, "a lit padlock prevents the warning");
+			icon(x, 63);
+		}
+		icon(1615, 0);
+		Check(!ReadCompared().allIconsDim, "a missing icon cannot trigger a warning");
 
 		std::ranges::fill(pixels, 150);
 		for (std::size_t plate = 1; plate < 5; ++plate)
@@ -526,6 +547,56 @@ namespace
 		Check(moved && moved->learned == 2, "a successful retry teaches the previously unchanged action");
 	}
 
+	void TestDimConfirmation()
+	{
+		using namespace std::chrono_literals;
+		AutoConfirmation confirmation;
+		AutoRun::Time now{};
+		Check(confirmation.Press(false, false, now) && confirmation.Press(false, true, now),
+			"ordinary locks accept auto and resume on one press");
+		Check(!confirmation.Press(true, false, now) && confirmation.Pending(now) == Confirmation::Auto,
+			"first auto press only warns");
+		Check(!confirmation.Press(true, true, now + 1s) && confirmation.Pending(now + 1s) == Confirmation::Resume,
+			"switching to resume needs a separate confirmation");
+		Check(confirmation.Press(true, true, now + 2s) && confirmation.Pending(now + 2s) == Confirmation::None,
+			"second resume press consumes the confirmation");
+		Check(!confirmation.Press(true, false, now + 3s) && confirmation.Pending(now + 8s) == Confirmation::None &&
+			!confirmation.Press(true, false, now + 8s), "an expired warning cannot authorize auto");
+		confirmation = {};
+		Check(!confirmation.Press(true, false, now + 9s), "canceling the warning requires a new first press");
+
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 3, 3, 3, 3}, 0};
+		reading.allIconsDim = true;
+		Learner learner;
+		now += 10s;
+		(void)learner.Observe(reading, now);
+		const auto view = learner.Observe(reading, now += 200ms);
+		Check(view && view->hint, "dim icons preserve manual guidance");
+		Check(!AutoConfirmation::Mismatch({vision::Status::NoMatch, {}, 0, {}, {}}, 5) &&
+			!AutoConfirmation::Mismatch({vision::Status::Ambiguous, {}, 0, {}, {}}, 5),
+			"a transient unreadable frame does not cancel a confirmed request");
+		Check(!AutoConfirmation::Mismatch(reading, 5) && AutoConfirmation::Mismatch(reading, 6) &&
+			AutoConfirmation::Mismatch(reading, 0), "recognized locks must match the confirmed layout");
+		reading.allIconsDim = false;
+		Check(AutoConfirmation::Mismatch(reading, 5) && !AutoConfirmation::Mismatch(reading, 0),
+			"recognized normal locks reject old dim confirmations");
+		reading.allIconsDim = true;
+		AutoRun run;
+		if (confirmation.Press(true, false, now))
+			run.Start(reading.positions.size());
+		Check(run.Step(reading, view, now, now, true) == 'A', "confirmed run can probe the five-plate door");
+		learner.Key('A', now);
+		++reading.positions[0];
+		(void)learner.Observe(reading, now += 200ms);
+		const auto learned = learner.Observe(reading, now += 200ms);
+		Check(learned && learned->learned == 1, "the confirmed probe teaches an effect");
+		run.Stop();
+		run.Start();
+		Check(!run.Step(reading, learned, now, now, true) && !run.Active(), "override lasts only one run");
+		run.Start(6);
+		Check(!run.Step(reading, learned, now, now, true) && !run.Active(), "override cannot cross plate counts");
+	}
+
 	void TestAutoRun()
 	{
 		using namespace std::chrono_literals;
@@ -539,6 +610,11 @@ namespace
 			return run.Step(reading, view, time, time + 1ms, ready);
 		};
 		Check(!sample(), "auto mode begins disabled");
+		run.Start();
+		reading.allIconsDim = true;
+		Check(!sample() && !run.Active(), "dim difficulty cancels before the first auto key");
+		reading.allIconsDim = false;
+		Check(!sample(), "clearing the warning cannot silently restart auto");
 		run.Start();
 		Check(!sample(false) && sample() == 'W', "auto mode selects one plate after input is ready");
 		Check(!sample() && !sample(), "an unchanged selection cannot trigger a second tap");
@@ -628,13 +704,14 @@ namespace
 		Check(!tap() && !run.Active() && run.InputLimitReached(), "a changing hint cannot navigate indefinitely");
 	}
 
-	void TestAutoPickRecovery()
+	void TestAutoPickRecovery(bool dim)
 	{
 		using namespace std::chrono_literals;
 		Learner learner;
 		AutoRun run;
 		AutoRun::Time time{};
 		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		reading.allIconsDim = dim;
 		reading.pickCounter = vision::PickCounter{0xffu};
 		(void)learner.Observe(reading, time += 200ms);
 		(void)learner.Observe(reading, time += 200ms);
@@ -647,7 +724,7 @@ namespace
 		reading.selected = 4;
 		(void)learner.Observe(reading, time += 200ms);
 		(void)learner.Observe(reading, time += 200ms);
-		run.Start();
+		run.Start(dim ? reading.positions.size() : 0);
 		auto probe = *learned;
 		probe.hint = Hint{4, 4, 'D', 0};
 		probe.expectedMove.reset();
@@ -668,12 +745,14 @@ namespace
 		Check(!sample() && run.ReplacingPick(time), "the changed badge pauses further taps");
 		Check(!sample(), "the confirmed break waits for the replacement");
 		const auto pins = reading.positions;
+		reading.allIconsDim = false;
 		reading.status = vision::Status::NoMatch;
 		reading.positions.clear();
 		for (int i = 0; i < 15; ++i)
 			Check(!sample() && run.Active(), "the model survives the pick replacement animation");
 		reading.status = vision::Status::Recognized;
 		reading.positions = pins;
+		reading.allIconsDim = dim;
 		reading.selected = 5;
 		Check(!sample() && sample() == 'W', "the replacement resumes from the reset selection");
 		Check(run.Active() && !run.ReplacingPick(time), "the runner returns to auto mode with the learned route");
@@ -807,9 +886,11 @@ int main()
 	TestGuidance();
 	TestLearning();
 	TestExhaustedDoorProbes();
+	TestDimConfirmation();
 	TestAutoRun();
 	TestAutoInputLimits();
-	TestAutoPickRecovery();
+	TestAutoPickRecovery(false);
+	TestAutoPickRecovery(true);
 	TestThirdBreakReset();
 	TestLinkedBoundaryProbe();
 	TestResumeAndAlternateProbe();

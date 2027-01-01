@@ -81,11 +81,19 @@ namespace locksmith
 				std::snprintf(instruction, sizeof(instruction), "%s", message);
 			}
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
-			if (view.canRetryProbes)
+			if (view.confirmation != Confirmation::None)
+			{
+				std::snprintf(title, sizeof(title), "No icons lit | Training may be required");
+				controls = view.confirmation == Confirmation::Resume ?
+					"Ctrl+Shift+F7 again within 5s to resume" : "Ctrl+Shift+F8 again within 5s to proceed";
+			}
+			else if (view.canRetryProbes)
 			{
 				std::snprintf(instruction, sizeof(instruction), "No new moves");
 				controls = "R to reset and retry  |  Picks at risk";
 			}
+			else if (view.allIconsDim && !automatic)
+				controls = "No icons lit | Ctrl+Shift + F8 auto / F7 resume";
 			auto* font = ImGui::GetFont();
 			constexpr float titleSize = 20.0f, instructionSize = 23.0f, controlsSize = 15.0f;
 			const float textWidth = (std::max)({
