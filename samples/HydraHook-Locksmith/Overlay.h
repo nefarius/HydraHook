@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Guidance.h"
+#include "OverlayState.h"
 #include "../common/OverlayDrawStats.h"
 
 #include <d3d12.h>
@@ -18,7 +18,7 @@ namespace locksmith
 		~Overlay();
 		bool Initialize(IDXGISwapChain3& chain, ID3D12CommandQueue& queue);
 		bool Close(std::chrono::milliseconds timeout = std::chrono::milliseconds(1500));
-		hydrahook::samples::OverlayDrawResult Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic);
+		hydrahook::samples::OverlayDrawResult Draw(IDXGISwapChain3& chain, const OverlayProgress& progress, const std::optional<LearningView>& live, bool automatic);
 
 	private:
 		struct Renderer;
