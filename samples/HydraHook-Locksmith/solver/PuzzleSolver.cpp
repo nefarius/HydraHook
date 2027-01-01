@@ -7,7 +7,6 @@
 #include <queue>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 namespace locksmith
@@ -73,10 +72,87 @@ namespace locksmith
 			ActionId action;
 		};
 
+		// Walk the shortest-path graph backwards, one depth at a time. Only
+		// positions on a shortest route need costs for each possible selection.
+		// Subtract actual effects: an opposite key need not be the inverse.
+		template<class Distance>
+		SolveResult MinimizeNavigation(const Topology& topology, const State& initial, Navigation navigation,
+			const SearchLimits& limits, std::chrono::steady_clock::time_point started, std::size_t visited,
+			Distance distance)
+		{
+			struct Choice
+			{
+				std::size_t taps = (std::numeric_limits<std::size_t>::max)();
+				ActionId action = 0;
+			};
+			using Choices = std::vector<Choice>;
+			using Routes = std::unordered_map<State, Choices, StateHash>;
+			Routes routes;
+			auto goal = routes.try_emplace(topology.goal, initial.size(), Choice{0, 0}).first;
+			// References to map entries remain valid across rehashes.
+			std::vector<const typename Routes::value_type*> queue{&*goal};
+			State before(initial.size());
+			for (std::size_t i = 0; i < queue.size(); ++i)
+			{
+				if (limits.stop.stop_requested())
+					return {SolveStatus::Cancelled, {}, visited};
+				if (std::chrono::steady_clock::now() - started >= limits.timeBudget)
+					return {SolveStatus::BudgetExceeded, {}, visited};
+				const auto& [state, suffix] = *queue[i];
+				const auto depth = distance(state);
+				if (depth == 0)
+					break;
+				for (ActionId id = 0; id < topology.actions.size(); ++id)
+				{
+					const auto& offsets = topology.actions[id].offsets;
+					bool valid = true;
+					for (std::size_t p = 0; p < state.size(); ++p)
+					{
+						const int value = state[p] - offsets[p];
+						if (!InRange(value, topology.ranges[p]))
+						{
+							valid = false;
+							break;
+						}
+						before[p] = static_cast<Position>(value);
+					}
+					if (!valid || distance(before) != depth - 1)
+						continue;
+					auto [entry, added] = routes.try_emplace(before, initial.size());
+					if (added)
+						queue.push_back(&*entry);
+					const auto plate = navigation.plates[id];
+					for (std::size_t from = 0; from < state.size(); ++from)
+					{
+						auto& best = entry->second[from];
+						const auto taps = suffix[plate].taps + (from > plate ? from - plate : plate - from);
+						if (std::tie(taps, id) < std::tie(best.taps, best.action))
+							best = {taps, id};
+					}
+				}
+			}
+
+			std::vector<ActionId> moves;
+			auto state = initial;
+			auto selected = navigation.selected;
+			while (state != topology.goal)
+			{
+				if (limits.stop.stop_requested())
+					return {SolveStatus::Cancelled, {}, visited};
+				if (std::chrono::steady_clock::now() - started >= limits.timeBudget)
+					return {SolveStatus::BudgetExceeded, {}, visited};
+				const auto id = routes.at(state)[selected].action;
+				moves.push_back(id);
+				selected = navigation.plates[id];
+				state = *ApplyOffsets(topology, state, topology.actions[id]);
+			}
+			return {SolveStatus::Solved, std::move(moves), visited};
+		}
+
 		// Each base-seven digit represents a pin position. For unit effects, one
 		// mask check rejects any action that crosses the end of a plate.
 		SolveResult SolveCompleteSevenPlate(const Topology& topology, const State& initial, const SearchLimits& limits,
-			std::chrono::steady_clock::time_point started)
+			std::chrono::steady_clock::time_point started, std::optional<Navigation> navigation)
 		{
 			constexpr std::array weights{1, 7, 49, 343, 2401, 16807, 117649};
 			const auto encode = [&](const State& state)
@@ -137,10 +213,16 @@ namespace locksmith
 					const int next = current + effect.delta;
 					if (parent[next] != unseen)
 						continue;
-					parent[next] = (static_cast<std::uint32_t>(current) << 4) | static_cast<std::uint32_t>(action);
+					// Navigation needs all shortest predecessors, so store depth
+					// in place of the single packed parent in that mode.
+					parent[next] = navigation ? parent[current] + 1 :
+						(static_cast<std::uint32_t>(current) << 4) | static_cast<std::uint32_t>(action);
 					frontier.push_back(next);
 					if (next == goal)
 					{
+						if (navigation)
+							return MinimizeNavigation(topology, initial, *navigation, limits, started, frontier.size(),
+								[&](const State& state) { return parent[encode(state)]; });
 						std::vector<ActionId> moves;
 						for (int node = goal; node != start; node = static_cast<int>(parent[node] >> 4))
 							moves.push_back(parent[node] & actionMask);
@@ -153,7 +235,7 @@ namespace locksmith
 		}
 
 		SolveResult SolveLargePuzzle(const Topology& topology, const State& initial, const SearchLimits& limits,
-			std::chrono::steady_clock::time_point started)
+			std::chrono::steady_clock::time_point started, std::optional<Navigation> navigation)
 		{
 			std::vector<std::size_t> maxStep(initial.size(), 1);
 			std::size_t maxTotalStep = 1;
@@ -206,6 +288,9 @@ namespace locksmith
 			const auto initialEstimate = remaining(initial);
 			frontier.push({initialEstimate, initialEstimate, 0});
 
+			// With navigation, finish the entire optimal A* contour. A tie
+			// through a different predecessor can improve the selection cost.
+			std::optional<std::size_t> goalDepth;
 			while (!frontier.empty())
 			{
 				if (limits.stop.stop_requested())
@@ -214,6 +299,8 @@ namespace locksmith
 					return {SolveStatus::BudgetExceeded, {}, seen.size()};
 				const auto candidate = frontier.top();
 				frontier.pop();
+				if (goalDepth && candidate.estimate > *goalDepth)
+					break;
 				const auto& state = *nodes[candidate.node].state;
 				if (seen.find(state)->second.node != candidate.node)
 					continue;
@@ -229,6 +316,11 @@ namespace locksmith
 					if (!next)
 						continue;
 					auto existing = seen.find(*next);
+					if (existing != seen.end() && existing->second.distance <= distance)
+						continue;
+					const auto estimate = remaining(*next);
+					if (goalDepth && distance + estimate > *goalDepth)
+						continue;
 					if (existing == seen.end())
 					{
 						if (seen.size() == limits.maxVisited)
@@ -237,13 +329,16 @@ namespace locksmith
 					}
 					else
 					{
-						if (existing->second.distance <= distance)
-							continue;
 						existing->second = {distance, nodes.size()};
 					}
 					nodes.push_back({&existing->first, candidate.node, action});
 					if (existing->first == topology.goal)
 					{
+						if (navigation)
+						{
+							goalDepth = distance;
+							continue;
+						}
 						// A predecessor one move from the goal has a remaining bound
 						// of exactly one, so its queue priority proves this path is shortest.
 						std::vector<ActionId> moves;
@@ -252,10 +347,15 @@ namespace locksmith
 						std::ranges::reverse(moves);
 						return {SolveStatus::Solved, std::move(moves), seen.size()};
 					}
-					const auto estimate = remaining(existing->first);
 					frontier.push({distance + estimate, estimate, nodes.size() - 1});
 				}
 			}
+			if (goalDepth)
+				return MinimizeNavigation(topology, initial, *navigation, limits, started, seen.size(),
+					[&](const State& state) {
+						const auto it = seen.find(state);
+						return it == seen.end() ? seen.size() : it->second.distance;
+					});
 			return {SolveStatus::Unsolvable, {}, seen.size()};
 		}
 
@@ -286,7 +386,8 @@ namespace locksmith
 		return state == topology.goal;
 	}
 
-	SolveResult Solve(const Topology& topology, const State& initial, const SearchLimits& limits)
+	SolveResult Solve(const Topology& topology, const State& initial, const SearchLimits& limits,
+		std::optional<Navigation> navigation)
 	{
 		using Clock = std::chrono::steady_clock;
 		const auto started = Clock::now();
@@ -294,6 +395,10 @@ namespace locksmith
 			return {SolveStatus::Cancelled, {}};
 		if (!ValidTopology(topology) || !ValidState(topology, initial))
 			return {SolveStatus::InvalidPuzzle, {}};
+		if (navigation && (navigation->selected >= initial.size() ||
+			navigation->plates.size() != topology.actions.size() ||
+			std::ranges::any_of(navigation->plates, [&](auto p) { return p >= initial.size(); })))
+			return {SolveStatus::InvalidPuzzle, {}, 0};
 		if (limits.maxVisited == 0 || Clock::now() - started >= limits.timeBudget)
 			return {SolveStatus::BudgetExceeded, {}};
 		if (initial == topology.goal)
@@ -303,15 +408,15 @@ namespace locksmith
 			std::ranges::all_of(topology.actions, [](const Action& action) {
 				return std::ranges::all_of(action.offsets, [](Position offset) { return offset >= -1 && offset <= 1; });
 			}))
-			return SolveCompleteSevenPlate(topology, initial, limits, started);
+			return SolveCompleteSevenPlate(topology, initial, limits, started, navigation);
 		if (initial.size() >= 7 && !topology.actions.empty())
-			return SolveLargePuzzle(topology, initial, limits, started);
+			return SolveLargePuzzle(topology, initial, limits, started, navigation);
 
-		// References to set entries survive rehash. The frontier retains only those
+		// References to map entries survive rehash. The frontier retains only those
 		// references and parent indices so each discovered state is stored once.
-		std::unordered_set<State, StateHash> visited;
-		auto root = visited.insert(initial).first;
-		std::vector<SearchNode> frontier{{&*root, 0, 0}};
+		std::unordered_map<State, std::size_t, StateHash> visited;
+		auto root = visited.emplace(initial, 0).first;
+		std::vector<SearchNode> frontier{{&root->first, 0, 0}};
 
 		for (std::size_t parent = 0; parent < frontier.size(); ++parent)
 		{
@@ -320,6 +425,7 @@ namespace locksmith
 			if (Clock::now() - started >= limits.timeBudget)
 				return {SolveStatus::BudgetExceeded, {}, visited.size()};
 
+			const auto depth = navigation ? visited.at(*frontier[parent].state) + 1 : 0;
 			for (ActionId action = 0; action < topology.actions.size(); ++action)
 			{
 				if (limits.stop.stop_requested())
@@ -333,10 +439,16 @@ namespace locksmith
 				if (visited.size() == limits.maxVisited)
 					return {SolveStatus::BudgetExceeded, {}, visited.size()};
 
-				const auto entry = visited.insert(std::move(*next)).first;
-				frontier.push_back({&*entry, parent, action});
-				if (*entry == topology.goal)
+				const auto entry = visited.emplace(std::move(*next), depth).first;
+				frontier.push_back({&entry->first, parent, action});
+				if (entry->first == topology.goal)
 				{
+					if (navigation)
+						return MinimizeNavigation(topology, initial, *navigation, limits, started, visited.size(),
+							[&](const State& state) {
+								const auto it = visited.find(state);
+								return it == visited.end() ? visited.size() : it->second;
+							});
 					std::vector<ActionId> moves;
 					for (std::size_t node = frontier.size() - 1; node != 0; node = frontier[node].parent)
 						moves.push_back(frontier[node].action);

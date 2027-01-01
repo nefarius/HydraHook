@@ -22,6 +22,26 @@ msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 '/t:sampl
 
 The DLL and launch helper are written to `bin\x64`.
 
+## Navigation benchmark
+
+Both profile and learned guidance minimize A/D moves first. Among equally short solutions using known effects, the solver minimizes W/S taps from the highlighted plate through the last action. It works backward from the goal, keeping the cheapest continuation for each possible selection at each position on a shortest path. Moving toward the suggested plate keeps the route optimal. Moving outside that segment or changing the pins triggers a new plan. Probe selection during learning is unchanged.
+
+Run from the repository root in Developer PowerShell after installing the prerequisites above.
+
+```powershell
+msbuild HydraHook.slnx /m /p:Configuration=Release_LIB /p:Platform=x64 '/t:tests\HydraHook-LocksmithTests'
+.\bin\x64\HydraHook-LocksmithTests.exe --benchmark tests\Locksmith\fixtures
+```
+
+Each run starts on the bottom plate with the fixture's complete action table. Both routes must replay to the goal. The baseline uses the solver's default action order. Counts exclude learning probes, retries and animation time.
+
+| Fixture | A/D in both | Baseline W/S | Optimized W/S |
+| --- | ---: | ---: | ---: |
+| Synthetic linked sliders | 5 | 4 | 2 |
+| Recorded six-plate door | 21 | 22 | 8 |
+| Recorded six-plate chest | 20 | 32 | 11 |
+| Recorded difficulty-four chest | 19 | 34 | 10 |
+
 ## Live overlay preview
 
 Run Gothic at 1920×1080 and open a lock with a calibrated layout of four through seven plates. With no `Locksmith-profile.txt` beside the x64 DLL, the overlay learns the effects of individual A and D taps from stable before-and-after frames. Follow the suggested plate with W or S, wait for the overlay to show `Tap A` or `Tap D`, then tap once and wait for the next hint. The overlay starts giving solution moves as soon as the observed effects provide a replayable path to the centered pins. Learned effects are kept for the current lock session. When all effects are known, the overlay distinguishes a search limit from a lock state with no route under the learned effects.

@@ -63,6 +63,15 @@ namespace locksmith
 	std::optional<State> ApplyMove(const Topology& topology, const State& state, ActionId action);
 	bool VerifySolution(const Topology& topology, const State& initial, std::span<const ActionId> moves);
 
-	// Actions are considered in input order. maxVisited includes the initial state.
-	SolveResult Solve(const Topology& topology, const State& initial, const SearchLimits& limits = {});
+	// Zero-based selected plate and target plate for each action in topology order.
+	struct Navigation
+	{
+		std::size_t selected;
+		std::span<const std::size_t> plates;
+	};
+
+	// Minimize actions first, then selection taps if supplied, then input order.
+	// maxVisited counts distinct pin states including the initial state.
+	SolveResult Solve(const Topology& topology, const State& initial, const SearchLimits& limits = {},
+		std::optional<Navigation> navigation = {});
 }

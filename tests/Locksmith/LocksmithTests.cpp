@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string_view>
 #include <sstream>
 #include <stdexcept>
 
@@ -163,6 +166,73 @@ namespace
 			"a one-way state outside the goal route is unreachable");
 	}
 
+	void TestNavigation()
+	{
+		const std::array<std::size_t, 3> plates{0, 1, 0};
+		const Navigation nav{1, plates};
+		Topology puzzle{{{0, 2}, {0, 1}}, {2, 1}, {{{1, 0}}, {{0, 1}}, {{-1, 0}}}};
+		const State start{0, 0};
+		Check(Solve(puzzle, start).moves == std::vector<ActionId>{0, 0, 1}, "default action order");
+		Check(Solve(puzzle, start, {}, nav).moves == std::vector<ActionId>{1, 0, 0},
+			"group repeated moves on a directed puzzle");
+		Check(Solve(puzzle, start, {}, Navigation{2, plates}).status == SolveStatus::InvalidPuzzle &&
+			Solve(puzzle, start, {}, Navigation{0, {}}).status == SolveStatus::InvalidPuzzle,
+			"reject invalid selections and incomplete mappings");
+		puzzle.actions[2] = {{2, 1}};
+		Check(Solve(puzzle, start, {}, nav).moves == std::vector<ActionId>{2},
+			"one distant action beats a longer route");
+		puzzle.actions[1] = puzzle.actions[2];
+		Check(Solve(puzzle, start, {}, Navigation{0, plates}).moves == std::vector<ActionId>{2},
+			"consider equivalent actions on different plates");
+
+		// Plate 0 is nearer to 1, but plate 3 is on the way to 4.
+		const Topology detour{std::vector<PositionRange>(5, {0, 1}), {1, 1, 0, 0, 0},
+			{{{1, 0, 0, 0, 0}}, {{1, 0, 0, 0, 0}}, {{0, 1, 0, 0, 0}}}};
+		const std::array<std::size_t, 3> targets{0, 3, 4};
+		Check(Solve(detour, State(5), {}, Navigation{1, targets}).moves == std::vector<ActionId>{1, 2},
+			"optimize total travel even when a nearer equivalent action exists");
+
+		const Topology partial{std::vector<PositionRange>(7, {0, 1}), {1, 1, 0, 0, 0, 0, 0},
+			{{{1, 0, 0, 0, 0, 0, 0}}, {{0, 1, 0, 0, 0, 0, 0}}}};
+		Check(Solve(partial, State(7), {}, Navigation{1, std::span(plates).first(2)}).moves ==
+			std::vector<ActionId>{1, 0}, "A* includes equal-length alternatives");
+	}
+
+	void BenchmarkNavigation(const std::filesystem::path& directory)
+	{
+		for (const auto file : {"linked-sliders.txt", "recorded-six-plate-door.txt",
+			"recorded-six-plate-chest.txt", "recorded-difficulty-four-chest.txt"})
+		{
+			std::ifstream input(directory / file);
+			Check(input.good(), "cannot open benchmark fixture");
+			const auto puzzle = ReadPuzzle(input);
+			// Fixture files list both actions for each plate in top-to-bottom order.
+			std::vector<std::size_t> plates;
+			for (ActionId id = 0; id < puzzle.topology.actions.size(); ++id)
+				plates.push_back(id / 2);
+			const Navigation nav{puzzle.initial.size() - 1, plates};
+			const auto taps = [&](const SolveResult& result)
+			{
+				Check(result.status == SolveStatus::Solved &&
+					VerifySolution(puzzle.topology, puzzle.initial, result.moves), "benchmark route failed replay");
+				auto selected = nav.selected;
+				std::size_t total = 0;
+				for (const auto id : result.moves)
+				{
+					total += std::max(selected, plates[id]) - std::min(selected, plates[id]);
+					selected = plates[id];
+				}
+				return total;
+			};
+			const auto original = Solve(puzzle.topology, puzzle.initial);
+			const auto optimized = Solve(puzzle.topology, puzzle.initial, {}, nav);
+			const auto before = taps(original);
+			const auto after = taps(optimized);
+			Check(original.moves.size() == optimized.moves.size() && after <= before, "navigation regression");
+			std::cout << file << " A/D " << original.moves.size() << " W/S " << before << " -> " << after << '\n';
+		}
+	}
+
 	void TestCompleteCoupledSevenPlateSearch()
 	{
 		const Topology topology{std::vector<PositionRange>(7, {-3, 3}), State(7, 0), {
@@ -177,7 +247,12 @@ namespace
 		const State initial{-2, 3, -2, -1, 2, -2, 1};
 		Check(Solve(topology, initial).status == SolveStatus::BudgetExceeded,
 			"coupled lock exhausts the partial-model search budget");
-		const auto result = Solve(topology, initial, {.maxVisited = SevenPlateStateCount});
+		const SearchLimits limits{.maxVisited = SevenPlateStateCount, .stop = {}};
+		const auto result = Solve(topology, initial, limits);
+		const std::array<std::size_t, 14> plates{0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6};
+		const auto optimized = Solve(topology, initial, limits, Navigation{6, plates});
+		Check(optimized.status == SolveStatus::Solved && optimized.moves.size() == 27 &&
+			VerifySolution(topology, initial, optimized.moves), "compact search preserves shortest route length");
 		Check(result.status == SolveStatus::Solved && result.moves.size() == 27 && result.visited > 100'000 &&
 			VerifySolution(topology, initial, result.moves), "full-model search replays a shortest coupled route");
 	}
@@ -383,10 +458,13 @@ namespace
 			}
 		}
 
+		// Profile labels define the plates even when actions are reordered.
+		std::swap(profile.topology.actions[0], profile.topology.actions[2]);
+		std::swap(profile.actionNames[0], profile.actionNames[2]);
 		Guidance guidance(profile);
 		vision::Reading reading{vision::Status::Recognized, {}, 1.0, profile.initial, 5};
 		Check(!guidance.Observe(reading), "one frame cannot arm guidance");
-		Check(guidance.Observe(reading) == Hint{0, 5, 'A', 2}, "opening state gets a verified hint");
+		Check(guidance.Observe(reading) == Hint{1, 5, 'A', 2}, "opening hint starts at the nearer plate");
 		reading.selected = 0;
 		Check(guidance.Observe(reading) == Hint{0, 0, 'A', 2}, "selection changes update the hint");
 		reading.positions[1] = 0;
@@ -873,8 +951,16 @@ namespace
 
 }
 
-int main()
+int main(int argc, char** argv)
 {
+	if (argc == 3 && std::string_view(argv[1]) == "--benchmark")
+	{
+		BenchmarkNavigation(argv[2]);
+		return 0;
+	}
+	if (argc != 1)
+		return 2;
+	TestNavigation();
 	TestCaptureCadence();
 	TestMoveEffects();
 	TestPuzzleIntegers();
