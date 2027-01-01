@@ -36,6 +36,8 @@ namespace locksmith
 
 	private:
 		Puzzle profile_;
+		std::vector<std::size_t> actionPlates_;
+		std::size_t solvedSelection_ = 0;
 		bool armed_ = false;
 		unsigned missing_ = 0;
 		State previous_;
@@ -164,7 +166,7 @@ namespace locksmith
 		};
 
 		void ObserveEffect(const Sample& after, Time time);
-		void Plan(const State& state, std::stop_token stop);
+		void Plan(const State& state, std::size_t selected, std::stop_token stop);
 
 		struct Model
 		{
@@ -180,6 +182,7 @@ namespace locksmith
 		std::optional<Sample> stable_;
 		std::optional<Probe> probe_;
 		State plannedFrom_;
+		std::size_t plannedSelection_ = 0;
 		std::optional<ActionId> next_;
 		bool canRetryProbes_ = false;
 		std::size_t remaining_ = 0;

@@ -10,18 +10,28 @@
 
 namespace locksmith
 {
+	// Moving toward the chosen first plate reduces that route's cost by the
+	// full distance traveled. No other route can improve by more than that.
+	static bool OnRoute(std::size_t from, std::size_t current, std::size_t target)
+	{
+		return current >= std::min(from, target) && current <= std::max(from, target);
+	}
+
 	Guidance::Guidance(Puzzle profile) : profile_(std::move(profile))
 	{
-		if (profile_.initial.size() != 6 || profile_.topology.actions.size() != 12)
+		if (profile_.initial.size() != 6 || profile_.topology.actions.size() != 12 || profile_.actionNames.size() != 12)
 			throw std::runtime_error("Locksmith expects a six-plate profile with 12 measured moves");
 
+		actionPlates_.resize(profile_.actionNames.size());
 		for (std::size_t plate = 0; plate < profile_.initial.size(); ++plate)
 		{
 			const auto label = "p" + std::to_string(plate + 1);
 			for (const auto suffix : {"-plus", "-minus"})
 			{
-				if (std::ranges::find(profile_.actionNames, label + suffix) == profile_.actionNames.end())
+				const auto it = std::ranges::find(profile_.actionNames, label + suffix);
+				if (it == profile_.actionNames.end())
 					throw std::runtime_error("Locksmith profile has missing movement labels");
+				actionPlates_[it - profile_.actionNames.begin()] = plate;
 			}
 		}
 	}
@@ -56,7 +66,7 @@ namespace locksmith
 			Reset();
 			return {};
 		}
-		if (!reading.selected)
+		if (!reading.selected || *reading.selected >= reading.positions.size())
 		{
 			previous_.clear();
 			return {};
@@ -73,22 +83,24 @@ namespace locksmith
 			armed_ = true;
 		}
 
-		if (reading.positions != solvedFrom_)
+		if (reading.positions != solvedFrom_ ||
+			(!moves_.empty() && !OnRoute(solvedSelection_, *reading.selected, actionPlates_[moves_.front()])))
 		{
 			SearchLimits limits;
 			limits.stop = stop;
-			auto result = Solve(profile_.topology, reading.positions, limits);
+			auto result = Solve(profile_.topology, reading.positions, limits, Navigation{*reading.selected, actionPlates_});
 			moves_.clear();
 			if (result.status == SolveStatus::Solved &&
 				VerifySolution(profile_.topology, reading.positions, result.moves))
 				moves_ = std::move(result.moves);
 			solvedFrom_ = reading.positions;
+			solvedSelection_ = *reading.selected;
 		}
 
 		if (moves_.empty())
 			return {};
 		const auto& action = profile_.actionNames[moves_.front()];
-		return Hint{static_cast<std::size_t>(action[1] - '1'), *reading.selected,
+		return Hint{actionPlates_[moves_.front()], *reading.selected,
 			action.ends_with("-plus") ? 'A' : 'D', moves_.size()};
 	}
 
@@ -192,9 +204,10 @@ namespace locksmith
 		probe_.reset();
 	}
 
-	void Learner::Plan(const State& state, std::stop_token stop)
+	void Learner::Plan(const State& state, std::size_t selected, std::stop_token stop)
 	{
 		plannedFrom_ = state;
+		plannedSelection_ = selected;
 		canRetryProbes_ = false;
 		next_.reset();
 		remaining_ = 0;
@@ -202,6 +215,7 @@ namespace locksmith
 		failedModel_.clear();
 		Topology topology{std::vector<PositionRange>(state.size(), {-3, 3}), State(state.size(), 0), {}};
 		std::vector<ActionId> known;
+		std::vector<std::size_t> plates;
 		const auto actionCount = state.size() * 2;
 		for (ActionId id = 0; id < actionCount; ++id)
 		{
@@ -209,12 +223,13 @@ namespace locksmith
 			{
 				topology.actions.push_back(*model_.actions[id]);
 				known.push_back(id);
+				plates.push_back(id / 2);
 			}
 		}
 		SearchLimits limits{.stop = stop};
 		if (state.size() == 7 && known.size() == actionCount)
 			limits.maxVisited = SevenPlateStateCount;
-		const auto result = Solve(topology, state, limits);
+		const auto result = Solve(topology, state, limits, Navigation{selected, plates});
 		if (result.status == SolveStatus::Solved && !result.moves.empty() && VerifySolution(topology, state, result.moves))
 		{
 			next_ = known[result.moves.front()];
@@ -338,8 +353,9 @@ namespace locksmith
 		if (!probe_)
 		{
 			stable_ = sample;
-			if (plannedFrom_ != sample.positions)
-				Plan(sample.positions, stop);
+			if (plannedFrom_ != sample.positions ||
+				(remaining_ && next_ && !OnRoute(plannedSelection_, sample.selected, *next_ / 2)))
+				Plan(sample.positions, sample.selected, stop);
 			view.searchFailure = searchFailure_;
 			view.canRetryProbes = canRetryProbes_;
 			view.failedModel = failedModel_;

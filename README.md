@@ -68,6 +68,8 @@ Dependencies (`spdlog`, `detours`, `imgui`, `directxtk`, `opencv4`) are declared
 
 ### Tests
 
+From the repository root, run `bin\x64\HydraHook-LocksmithTests.exe --benchmark tests\Locksmith\fixtures` to replay the offline puzzles and compare navigation taps at equal solution lengths.
+
 `HydraHookTests.exe` includes deterministic Core Audio, FFT and DSP tests. CI checks the recovery query and all four process audio exports on x86 and x64. On a supported x64 machine with playback available, `HydraHookTests.exe --verify-arc-recovery` starts three shared streams before installing hooks and verifies the recovered layouts without changing devices. On Windows build 20348 or later the process-loopback smoke test starts a silent render client before capture and checks early stop. A Windows thread that releases an activation handler can keep the DLL mapped until that thread exits. Activation and initialization errors fail the test. A separate WASAPI smoke test checks buffer results, format tracking and packet pairing; it skips when the audio service or default render endpoint is unavailable.
 
 The optional [offline AudioSes survey](scripts/audioses/) compares x64 Windows 10 and 11 DLLs and public symbols. Use `candidate.py --payload` to generate an exact-build AudioSes entry. The catalog workflow requires `HydraHookTests.exe --verify-audioses-catalog <candidate>` on matching Windows with a working playback endpoint before signing. CI checks packaging and rejects unsigned entries. To refresh x64 recovery, copy the matching signed asset from [audioses-catalog](https://github.com/nefarius/HydraHook/releases/tag/audioses-catalog) to `%LOCALAPPDATA%\HydraHook\HydraHookAudioSesCatalog.dll` and rehook. The engine never downloads or executes this file.
