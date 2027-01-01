@@ -214,6 +214,8 @@ namespace
 			QueueKey(s, *key, now);
 			HydraHookEngineLogInfo("Locksmith auto tapped %c", *key);
 		}
+		else if (active && !s.automatic.Active() && view && view->canRetryProbes)
+			HydraHookEngineLogInfo("Locksmith auto stopped with no new probes. Press R to reset and retry unconfirmed moves");
 		else if (active && !s.automatic.Active())
 			HydraHookEngineLogInfo(s.automatic.InputLimitReached() ? "Locksmith auto mode reached its input limit" :
 				"Locksmith auto mode stopped after the lock reading changed");
