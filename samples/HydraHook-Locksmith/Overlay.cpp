@@ -43,12 +43,7 @@ namespace locksmith
 			constexpr ImU32 accent = IM_COL32(255, 208, 118, 255);
 			char title[64]{};
 			char instruction[80]{};
-			if (view.confirmation != Confirmation::None)
-			{
-				std::snprintf(title, sizeof(title), "No difficulty icons lit");
-				std::snprintf(instruction, sizeof(instruction), "Training may be required");
-			}
-			else if (view.hint)
+			if (view.hint)
 			{
 				const auto& hint = *view.hint;
 				const auto center = vision::PinCenter(view.plateCount, hint.plate);
@@ -87,8 +82,11 @@ namespace locksmith
 			}
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
 			if (view.confirmation != Confirmation::None)
+			{
+				std::snprintf(title, sizeof(title), "No icons lit | Training may be required");
 				controls = view.confirmation == Confirmation::Resume ?
-					"Ctrl+Shift+F7 again to resume" : "Ctrl+Shift+F8 again to proceed";
+					"Ctrl+Shift+F7 again within 5s to resume" : "Ctrl+Shift+F8 again within 5s to proceed";
+			}
 			else if (view.canRetryProbes)
 			{
 				std::snprintf(instruction, sizeof(instruction), "No new moves");

@@ -572,6 +572,15 @@ namespace
 		(void)learner.Observe(reading, now);
 		const auto view = learner.Observe(reading, now += 200ms);
 		Check(view && view->hint, "dim icons preserve manual guidance");
+		Check(!AutoConfirmation::Mismatch({vision::Status::NoMatch, {}, 0, {}, {}}, 5) &&
+			!AutoConfirmation::Mismatch({vision::Status::Ambiguous, {}, 0, {}, {}}, 5),
+			"a transient unreadable frame does not cancel a confirmed request");
+		Check(!AutoConfirmation::Mismatch(reading, 5) && AutoConfirmation::Mismatch(reading, 6) &&
+			AutoConfirmation::Mismatch(reading, 0), "recognized locks must match the confirmed layout");
+		reading.allIconsDim = false;
+		Check(AutoConfirmation::Mismatch(reading, 5) && !AutoConfirmation::Mismatch(reading, 0),
+			"recognized normal locks reject old dim confirmations");
+		reading.allIconsDim = true;
 		AutoRun run;
 		if (confirmation.Press(true, false, now))
 			run.Start(reading.positions.size());

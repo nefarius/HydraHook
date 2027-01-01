@@ -52,6 +52,14 @@ namespace locksmith
 
 		Confirmation Pending(Time now) const { return now < deadline_ ? pending_ : Confirmation::None; }
 
+		// An unreadable frame cannot contradict a pending request. It also
+		// cannot supply a hint, so the existing request deadline still applies.
+		static bool Mismatch(const vision::Reading& reading, std::size_t confirmedDimPlates)
+		{
+			return reading.status == vision::Status::Recognized &&
+				confirmedDimPlates != (reading.allIconsDim ? reading.positions.size() : 0);
+		}
+
 		// Called once per shortcut press, never on a held key.
 		bool Press(bool dim, bool resume, Time now)
 		{

@@ -185,7 +185,7 @@ namespace
 			StopAuto(s);
 			QueueKey(s, '\0', now);
 		}
-		if (!s.view || !s.view->allIconsDim || now - s.hintTime >= 500ms)
+		if (!s.view || !s.view->allIconsDim)
 			s.confirmation = {};
 		if (s.view)
 			s.view->confirmation = s.confirmation.Pending(now);
@@ -383,7 +383,7 @@ namespace
 						if (generation == s->generation && !s->failed)
 						{
 							if (s->autoRequest && frameTime >= *s->autoRequest &&
-								s->confirmedDimPlates != (reading.allIconsDim ? reading.positions.size() : 0))
+								locksmith::AutoConfirmation::Mismatch(reading, s->confirmedDimPlates))
 								StopAuto(*s);
 							else if (s->resumeRequested && s->autoRequest && frameTime >= *s->autoRequest &&
 								reading.status == locksmith::vision::Status::Recognized && reading.selected)
