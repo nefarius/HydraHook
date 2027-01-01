@@ -43,7 +43,12 @@ namespace locksmith
 			constexpr ImU32 accent = IM_COL32(255, 208, 118, 255);
 			char title[64]{};
 			char instruction[80]{};
-			if (view.hint)
+			if (view.allIconsDim)
+			{
+				std::snprintf(title, sizeof(title), "No difficulty icons lit");
+				std::snprintf(instruction, sizeof(instruction), "Auto disabled");
+			}
+			else if (view.hint)
 			{
 				const auto& hint = *view.hint;
 				const auto center = vision::PinCenter(view.plateCount, hint.plate);
@@ -81,7 +86,9 @@ namespace locksmith
 				std::snprintf(instruction, sizeof(instruction), "%s", message);
 			}
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
-			if (view.canRetryProbes)
+			if (view.allIconsDim)
+				controls = "Manual moves may break picks";
+			else if (view.canRetryProbes)
 			{
 				std::snprintf(instruction, sizeof(instruction), "No new moves");
 				controls = "R to reset and retry  |  Picks at risk";

@@ -39,8 +39,8 @@ namespace locksmith::vision
 		int height;
 	};
 
-	// Covers all calibrated plate probes and the pick counter.
-	inline constexpr Region RecognitionRegion{1300, 245, 500, 610};
+	// Covers the difficulty icons, calibrated plate probes and pick counter.
+	inline constexpr Region RecognitionRegion{1300, 180, 500, 675};
 
 	enum class Status
 	{
@@ -62,6 +62,7 @@ namespace locksmith::vision
 		State positions;
 		std::optional<std::size_t> selected;
 		std::optional<PickCounter> pickCounter{};
+		bool allIconsDim = false;
 	};
 
 	// Calibrated for four- through seven-plate locks at native 1920x1080. Plate order is top to bottom.

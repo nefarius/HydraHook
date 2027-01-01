@@ -402,6 +402,11 @@ namespace locksmith
 		Time captured, Time now, bool canSend)
 	{
 		using namespace std::chrono_literals;
+		if (reading.allIconsDim)
+		{
+			Stop();
+			return {};
+		}
 		Expire(now);
 		if (!active_ || now - captured > 500ms)
 			return {};

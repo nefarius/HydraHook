@@ -227,7 +227,7 @@ namespace
 			const auto cropped = ReadLock({region.width, region.height, cropPitch, crop, region.x, region.y});
 			Check(full.status == cropped.status && full.confidence == cropped.confidence &&
 				full.positions == cropped.positions && full.selected == cropped.selected &&
-				full.pickCounter == cropped.pickCounter, "regional recognition matches the full image");
+				full.allIconsDim == cropped.allIconsDim && full.pickCounter == cropped.pickCounter, "regional recognition matches the full image");
 			return full;
 		};
 		Check(ReadCompared().status == Status::NoMatch, "blank frame never exposes a puzzle");
@@ -279,6 +279,27 @@ namespace
 			paint(point, 1, {135, 150, 174});
 		const auto selected = ReadCompared();
 		Check(selected.selected == std::size_t{5}, "cool plate color identifies the highlighted bottom plate");
+
+		Check(!selected.allIconsDim, "missing difficulty HUD is not zero difficulty");
+		const auto icon = [&](int x, std::uint8_t shade) {
+			for (int y = 185; y <= 197; ++y)
+				for (int dx = -4; dx <= 4; ++dx)
+				{
+					const bool solid = y >= 191 || y == 185 || std::abs(dx) == 3;
+					std::fill_n(pixels.data() + pitch * y + (x + dx) * 3, 3, solid ? shade : 12);
+				}
+		};
+		for (int x : {1615, 1638, 1661, 1684})
+			icon(x, 63);
+		Check(ReadCompared().allIconsDim, "all four dim padlocks warn in full and regional frames");
+		for (int x : {1615, 1638, 1661, 1684})
+		{
+			icon(x, 235);
+			Check(!ReadCompared().allIconsDim, "a lit padlock prevents the warning");
+			icon(x, 63);
+		}
+		icon(1615, 0);
+		Check(!ReadCompared().allIconsDim, "a missing icon cannot trigger a warning");
 
 		std::ranges::fill(pixels, 150);
 		for (std::size_t plate = 1; plate < 5; ++plate)
@@ -539,6 +560,11 @@ namespace
 			return run.Step(reading, view, time, time + 1ms, ready);
 		};
 		Check(!sample(), "auto mode begins disabled");
+		run.Start();
+		reading.allIconsDim = true;
+		Check(!sample() && !run.Active(), "dim difficulty cancels before the first auto key");
+		reading.allIconsDim = false;
+		Check(!sample(), "clearing the warning cannot silently restart auto");
 		run.Start();
 		Check(!sample(false) && sample() == 'W', "auto mode selects one plate after input is ready");
 		Check(!sample() && !sample(), "an unchanged selection cannot trigger a second tap");

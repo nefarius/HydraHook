@@ -320,12 +320,33 @@ namespace locksmith::vision
 		return std::move(reading.positions);
 	}
 
+	// Require the dim gray body and shackle of every padlock. A dark or
+	// missing HUD alone is not evidence that the indicator reads zero.
+	static bool AllDifficultyIconsDim(const RgbFrame& frame)
+	{
+		for (const int x : {1615, 1638, 1661, 1684})
+		{
+			const auto dim = [&](int dx, int y)
+			{
+				const auto* rgb = PixelAt(frame, x + dx, y);
+				return rgb[0] >= 45 && rgb[0] <= 85 &&
+					std::abs(rgb[0] - rgb[1]) <= 12 && std::abs(rgb[0] - rgb[2]) <= 12;
+			};
+			if (!dim(0, 185) || !dim(-3, 188) || !dim(3, 188) ||
+				!dim(-3, 194) || !dim(3, 194) || !dim(0, 191) ||
+				PixelAt(frame, x, 189)[0] + 15 > PixelAt(frame, x, 191)[0])
+				return false;
+		}
+		return true;
+	}
+
 	Reading ReadLock(const RgbFrame& frame)
 	{
 		if (!SupportsFrame(frame))
 			return {Status::UnsupportedFrame, {}, 0, {}, {}};
 		auto reading = ReadGeometry(frame);
 		reading.pickCounter = ReadPickCounter(frame);
+		reading.allIconsDim = reading.status == Status::Recognized && AllDifficultyIconsDim(frame);
 		return reading;
 	}
 }

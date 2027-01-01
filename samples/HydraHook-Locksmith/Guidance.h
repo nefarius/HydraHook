@@ -50,6 +50,7 @@ namespace locksmith
 		std::size_t learned = 0;
 		bool settling = false;
 		bool canRetryProbes = false;
+		bool allIconsDim = false;
 		std::optional<State> expectedMove{};
 		std::optional<SolveStatus> searchFailure{};
 		std::string failedModel{};

@@ -161,7 +161,7 @@ namespace
 			{
 				if (s.automatic.Active() || s.autoRequest)
 					StopAuto(s);
-				else if (s.view && (resume || s.view->hint) && now - s.hintTime < 500ms)
+				else if (s.view && !s.view->allIconsDim && (resume || s.view->hint) && now - s.hintTime < 500ms)
 				{
 					s.autoRequest = now;
 					s.resumeRequested = resume;
@@ -372,7 +372,13 @@ namespace
 						std::lock_guard lock(gate);
 						if (generation == s->generation && !s->failed)
 						{
-							if (s->resumeRequested && s->autoRequest && frameTime >= *s->autoRequest &&
+							if (reading.allIconsDim)
+							{
+								StopAuto(*s);
+								if (!s->view || !s->view->allIconsDim)
+									HydraHookEngineLogInfo("Locksmith detected zero lit difficulty icons, auto disabled");
+							}
+							else if (s->resumeRequested && s->autoRequest && frameTime >= *s->autoRequest &&
 								reading.status == locksmith::vision::Status::Recognized && reading.selected)
 							{
 								s->resumeRequested = false;
@@ -392,7 +398,9 @@ namespace
 						}
 					}
 					std::optional<locksmith::LearningView> view;
-					if (guidance)
+					if (reading.allIconsDim)
+						view = locksmith::LearningView{.plateCount = reading.positions.size(), .allIconsDim = true};
+					else if (guidance)
 					{
 						if (const auto hint = guidance->Observe(reading, stop, replacingPick))
 							view = locksmith::LearningView{.hint = hint, .plateCount = reading.positions.size(),
