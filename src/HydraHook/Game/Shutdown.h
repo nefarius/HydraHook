@@ -28,6 +28,7 @@ enum class ShutdownOrigin
 /**
  * @brief Performs pre-exit cleanup based on shutdown origin.
  *
+ * PostQuitMessageHook keeps FreeLibrary interception for explicit eject.
  * For ExitProcessHook and PostQuitMessageHook: removes the other hook,
  * invokes EvtHydraHookGamePreExit, signals the engine thread, and waits
  * for it to finish. For FreeLibraryHook: removes ExitProcess and PostQuitMessage

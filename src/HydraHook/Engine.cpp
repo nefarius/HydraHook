@@ -494,6 +494,12 @@ static HYDRAHOOK_ERROR DestroyEngine(HMODULE HostInstance, bool (*detachFreeLibr
 			return incomplete(logger, "Engine kept alive; worker is still running");
 	}
 
+	// Abandon excludes new registrations and live engine accesses. A callback
+	// may still be returning through DLL code after publishing its final phase.
+	// Only explicit unload runs outside the loader lock and can join that tail.
+	if (explicitUnload && engine->RehookWait)
+		WaitForThreadpoolWaitCallbacks(engine->RehookWait, TRUE);
+
 	bool lastEngine = false;
 	{
 		SrwTryExclusiveLock lock(&g_EngineHostInstancesLock);
