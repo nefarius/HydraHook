@@ -547,6 +547,47 @@ namespace
 		Check(moved && moved->learned == 2, "a successful retry teaches the previously unchanged action");
 	}
 
+	void TestDimConfirmation()
+	{
+		using namespace std::chrono_literals;
+		AutoConfirmation confirmation;
+		AutoRun::Time now{};
+		Check(confirmation.Press(false, false, now) && confirmation.Press(false, true, now),
+			"ordinary locks accept auto and resume on one press");
+		Check(!confirmation.Press(true, false, now) && confirmation.Pending(now) == Confirmation::Auto,
+			"first auto press only warns");
+		Check(!confirmation.Press(true, true, now + 1s) && confirmation.Pending(now + 1s) == Confirmation::Resume,
+			"switching to resume needs a separate confirmation");
+		Check(confirmation.Press(true, true, now + 2s) && confirmation.Pending(now + 2s) == Confirmation::None,
+			"second resume press consumes the confirmation");
+		Check(!confirmation.Press(true, false, now + 3s) && confirmation.Pending(now + 8s) == Confirmation::None &&
+			!confirmation.Press(true, false, now + 8s), "an expired warning cannot authorize auto");
+		confirmation = {};
+		Check(!confirmation.Press(true, false, now + 9s), "canceling the warning requires a new first press");
+
+		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 3, 3, 3, 3}, 0};
+		reading.allIconsDim = true;
+		Learner learner;
+		now += 10s;
+		(void)learner.Observe(reading, now);
+		const auto view = learner.Observe(reading, now += 200ms);
+		Check(view && view->hint, "dim icons preserve manual guidance");
+		AutoRun run;
+		if (confirmation.Press(true, false, now))
+			run.Start(reading.positions.size());
+		Check(run.Step(reading, view, now, now, true) == 'A', "confirmed run can probe the five-plate door");
+		learner.Key('A', now);
+		++reading.positions[0];
+		(void)learner.Observe(reading, now += 200ms);
+		const auto learned = learner.Observe(reading, now += 200ms);
+		Check(learned && learned->learned == 1, "the confirmed probe teaches an effect");
+		run.Stop();
+		run.Start();
+		Check(!run.Step(reading, learned, now, now, true) && !run.Active(), "override lasts only one run");
+		run.Start(6);
+		Check(!run.Step(reading, learned, now, now, true) && !run.Active(), "override cannot cross plate counts");
+	}
+
 	void TestAutoRun()
 	{
 		using namespace std::chrono_literals;
@@ -654,13 +695,14 @@ namespace
 		Check(!tap() && !run.Active() && run.InputLimitReached(), "a changing hint cannot navigate indefinitely");
 	}
 
-	void TestAutoPickRecovery()
+	void TestAutoPickRecovery(bool dim)
 	{
 		using namespace std::chrono_literals;
 		Learner learner;
 		AutoRun run;
 		AutoRun::Time time{};
 		vision::Reading reading{vision::Status::Recognized, {}, 1.0, {-2, 2, 0, 0, 0, 0}, 0};
+		reading.allIconsDim = dim;
 		reading.pickCounter = vision::PickCounter{0xffu};
 		(void)learner.Observe(reading, time += 200ms);
 		(void)learner.Observe(reading, time += 200ms);
@@ -673,7 +715,7 @@ namespace
 		reading.selected = 4;
 		(void)learner.Observe(reading, time += 200ms);
 		(void)learner.Observe(reading, time += 200ms);
-		run.Start();
+		run.Start(dim ? reading.positions.size() : 0);
 		auto probe = *learned;
 		probe.hint = Hint{4, 4, 'D', 0};
 		probe.expectedMove.reset();
@@ -694,12 +736,14 @@ namespace
 		Check(!sample() && run.ReplacingPick(time), "the changed badge pauses further taps");
 		Check(!sample(), "the confirmed break waits for the replacement");
 		const auto pins = reading.positions;
+		reading.allIconsDim = false;
 		reading.status = vision::Status::NoMatch;
 		reading.positions.clear();
 		for (int i = 0; i < 15; ++i)
 			Check(!sample() && run.Active(), "the model survives the pick replacement animation");
 		reading.status = vision::Status::Recognized;
 		reading.positions = pins;
+		reading.allIconsDim = dim;
 		reading.selected = 5;
 		Check(!sample() && sample() == 'W', "the replacement resumes from the reset selection");
 		Check(run.Active() && !run.ReplacingPick(time), "the runner returns to auto mode with the learned route");
@@ -833,9 +877,11 @@ int main()
 	TestGuidance();
 	TestLearning();
 	TestExhaustedDoorProbes();
+	TestDimConfirmation();
 	TestAutoRun();
 	TestAutoInputLimits();
-	TestAutoPickRecovery();
+	TestAutoPickRecovery(false);
+	TestAutoPickRecovery(true);
 	TestThirdBreakReset();
 	TestLinkedBoundaryProbe();
 	TestResumeAndAlternateProbe();

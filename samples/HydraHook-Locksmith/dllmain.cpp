@@ -55,6 +55,8 @@ namespace
 		unsigned keysDown = 0;
 		bool focused = false;
 		bool hotkeyDown = false;
+		locksmith::AutoConfirmation confirmation;
+		std::size_t confirmedDimPlates = 0;
 		bool resumeRequested = false;
 		std::optional<Clock::time_point> autoRequest;
 		locksmith::AutoRun automatic;
@@ -99,6 +101,8 @@ namespace
 		if (s.automatic.Active())
 			HydraHookEngineLogInfo("Locksmith auto mode canceled");
 		s.automatic.Stop();
+		s.confirmation = {};
+		s.confirmedDimPlates = 0;
 		s.autoRequest.reset();
 		s.resumeRequested = false;
 		ReleaseKey(s);
@@ -161,8 +165,10 @@ namespace
 			{
 				if (s.automatic.Active() || s.autoRequest)
 					StopAuto(s);
-				else if (s.view && !s.view->allIconsDim && (resume || s.view->hint) && now - s.hintTime < 500ms)
+				else if (s.view && (resume || s.view->hint) && now - s.hintTime < 500ms &&
+					s.confirmation.Press(s.view->allIconsDim, resume, now))
 				{
+					s.confirmedDimPlates = s.view->allIconsDim ? s.view->plateCount : 0;
 					s.autoRequest = now;
 					s.resumeRequested = resume;
 				}
@@ -179,6 +185,10 @@ namespace
 			StopAuto(s);
 			QueueKey(s, '\0', now);
 		}
+		if (!s.view || !s.view->allIconsDim || now - s.hintTime >= 500ms)
+			s.confirmation = {};
+		if (s.view)
+			s.view->confirmation = s.confirmation.Pending(now);
 		s.focused = focused;
 		s.keysDown = down;
 		s.hotkeyDown = hotkey;
@@ -198,7 +208,7 @@ namespace
 		if (s.autoRequest && !s.resumeRequested && ready && view && view->hint && frameTime >= *s.autoRequest && now - frameTime < 500ms)
 		{
 			s.autoRequest.reset();
-			s.automatic.Start();
+			s.automatic.Start(s.confirmedDimPlates);
 			HydraHookEngineLogInfo("Locksmith auto mode started");
 		}
 		const bool active = s.automatic.Active();
@@ -372,12 +382,9 @@ namespace
 						std::lock_guard lock(gate);
 						if (generation == s->generation && !s->failed)
 						{
-							if (reading.allIconsDim)
-							{
+							if (s->autoRequest && frameTime >= *s->autoRequest &&
+								s->confirmedDimPlates != (reading.allIconsDim ? reading.positions.size() : 0))
 								StopAuto(*s);
-								if (!s->view || !s->view->allIconsDim)
-									HydraHookEngineLogInfo("Locksmith detected zero lit difficulty icons, auto disabled");
-							}
 							else if (s->resumeRequested && s->autoRequest && frameTime >= *s->autoRequest &&
 								reading.status == locksmith::vision::Status::Recognized && reading.selected)
 							{
@@ -398,9 +405,7 @@ namespace
 						}
 					}
 					std::optional<locksmith::LearningView> view;
-					if (reading.allIconsDim)
-						view = locksmith::LearningView{.plateCount = reading.positions.size(), .allIconsDim = true};
-					else if (guidance)
+					if (guidance)
 					{
 						if (const auto hint = guidance->Observe(reading, stop, replacingPick))
 							view = locksmith::LearningView{.hint = hint, .plateCount = reading.positions.size(),
@@ -449,6 +454,13 @@ namespace
 							else
 								HydraHookEngineLogInfo("Locksmith learning %zu/%zu effects, plate %zu, %c (selected %zu)",
 									view->learned, view->plateCount * 2, hint.plate + 1, hint.key, hint.selected + 1);
+						}
+						if (!view || !reading.allIconsDim || !s->view || view->plateCount != s->view->plateCount)
+							s->confirmation = {};
+						if (view)
+						{
+							view->allIconsDim = reading.allIconsDim;
+							view->confirmation = s->confirmation.Pending(Clock::now());
 						}
 						s->view = view;
 						s->hintTime = frameTime;

@@ -43,10 +43,10 @@ namespace locksmith
 			constexpr ImU32 accent = IM_COL32(255, 208, 118, 255);
 			char title[64]{};
 			char instruction[80]{};
-			if (view.allIconsDim)
+			if (view.confirmation != Confirmation::None)
 			{
 				std::snprintf(title, sizeof(title), "No difficulty icons lit");
-				std::snprintf(instruction, sizeof(instruction), "Auto disabled");
+				std::snprintf(instruction, sizeof(instruction), "Training may be required");
 			}
 			else if (view.hint)
 			{
@@ -86,13 +86,16 @@ namespace locksmith
 				std::snprintf(instruction, sizeof(instruction), "%s", message);
 			}
 			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
-			if (view.allIconsDim)
-				controls = "Manual moves may break picks";
+			if (view.confirmation != Confirmation::None)
+				controls = view.confirmation == Confirmation::Resume ?
+					"Ctrl+Shift+F7 again to resume" : "Ctrl+Shift+F8 again to proceed";
 			else if (view.canRetryProbes)
 			{
 				std::snprintf(instruction, sizeof(instruction), "No new moves");
 				controls = "R to reset and retry  |  Picks at risk";
 			}
+			else if (view.allIconsDim && !automatic)
+				controls = "No icons lit | Ctrl+Shift + F8 auto / F7 resume";
 			auto* font = ImGui::GetFont();
 			constexpr float titleSize = 20.0f, instructionSize = 23.0f, controlsSize = 15.0f;
 			const float textWidth = (std::max)({

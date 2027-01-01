@@ -356,9 +356,10 @@ namespace locksmith
 		return view;
 	}
 
-	void AutoRun::Start()
+	void AutoRun::Start(std::size_t confirmedDimPlates)
 	{
 		*this = AutoRun{};
+		confirmedDimPlates_ = confirmedDimPlates;
 		active_ = true;
 	}
 
@@ -402,7 +403,7 @@ namespace locksmith
 		Time captured, Time now, bool canSend)
 	{
 		using namespace std::chrono_literals;
-		if (reading.allIconsDim)
+		if (reading.allIconsDim && confirmedDimPlates_ != reading.positions.size())
 		{
 			Stop();
 			return {};
