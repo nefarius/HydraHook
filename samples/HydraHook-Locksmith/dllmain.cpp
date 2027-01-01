@@ -43,6 +43,7 @@ namespace
 		std::mutex capturePoll;
 		locksmith::CaptureCadence captureCadence;
 		locksmith::Overlay overlay;
+		locksmith::OverlayState display;
 		ComPtr<IDXGISwapChain3> chain;
 		ComPtr<ID3D12CommandQueue> queue;
 		std::jthread worker;
@@ -73,6 +74,12 @@ namespace
 		bool usingRuntimeQueue = false;
 		bool runtimeQueueChanged = false;
 		bool failed = false;
+
+		void ClearView()
+		{
+			view.reset();
+			display = {};
+		}
 	};
 
 	HMODULE module = nullptr;
@@ -111,7 +118,7 @@ namespace
 	bool CloseGraphics(Session& s, std::chrono::milliseconds timeout = 1500ms)
 	{
 		StopAuto(s);
-		s.view.reset();
+		s.ClearView();
 		s.keyCount = 0;
 		s.focused = false;
 		s.initialized = false;
@@ -357,7 +364,7 @@ namespace
 				{
 					std::lock_guard lock(gate);
 					StopAuto(*s);
-					s->view.reset();
+					s->ClearView();
 					s->failed = true;
 					HydraHookEngineLogError("Locksmith readback failed (0x%08X)", static_cast<unsigned>(status));
 					continue;
@@ -462,6 +469,7 @@ namespace
 							view->allIconsDim = reading.allIconsDim;
 							view->confirmation = s->confirmation.Pending(Clock::now());
 						}
+						s->display.Observe(reading, view, frameTime, broken.has_value(), s->automatic.ReplacingPick(frameTime));
 						s->view = view;
 						s->hintTime = frameTime;
 					}
@@ -475,7 +483,7 @@ namespace
 			std::lock_guard lock(gate);
 			StopAuto(*s);
 			s->failed = true;
-			s->view.reset();
+			s->ClearView();
 			HydraHookEngineLogError("Locksmith worker failed: %s", error.what());
 		}
 	}
@@ -539,7 +547,7 @@ namespace
 				if (observed.Get() != s.queue.Get())
 				{
 					StopAuto(s);
-					s.view.reset();
+					s.ClearView();
 					s.runtimeQueueChanged = true;
 					s.drainingQueue = true;
 					++s.generation;
@@ -562,14 +570,14 @@ namespace
 			{
 				StopAuto(s);
 				s.failed = true;
-				s.view.reset();
+				s.ClearView();
 				return overlayStats.Record(OverlayDrawResult::GraphicsError);
 			}
 			if (hr == S_OK)
 				s.captureCadence.Submitted(now);
 		}
-		if (s.view && Clock::now() - s.hintTime < 800ms)
-			overlayStats.Record(s.overlay.Draw(*s.chain.Get(), *s.view, s.automatic.Active()));
+		if (const auto* progress = s.display.Visible(Clock::now()))
+			overlayStats.Record(s.overlay.Draw(*s.chain.Get(), *progress, s.view, s.automatic.Active()));
 		else
 			overlayStats.Record(OverlayDrawResult::Hidden);
 	}

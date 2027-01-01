@@ -1,5 +1,6 @@
 #include "../../samples/HydraHook-Locksmith/CaptureCadence.h"
 #include "../../samples/HydraHook-Locksmith/Guidance.h"
+#include "../../samples/HydraHook-Locksmith/OverlayState.h"
 #include "../../samples/HydraHook-Locksmith/solver/PuzzleSolver.h"
 #include "../../samples/HydraHook-Locksmith/vision/LockInterface.h"
 
@@ -24,6 +25,71 @@ namespace
 			std::cerr << description << '\n';
 			std::exit(1);
 		}
+	}
+
+	void TestOverlayState()
+	{
+		using namespace std::chrono_literals;
+		OverlayState display;
+		const OverlayState::Time start{};
+		vision::Reading lock{vision::Status::Recognized, {}, 1, {1, 0, 0, 0, 0}, 4};
+		const LearningView live{.hint = Hint{1, 4, 'A', 3}, .plateCount = 5, .learned = 8};
+		display.Observe(lock, {}, start, false, false);
+		Check(!display.Visible(start), "no overlay before the first stable view");
+		display.Observe(lock, live, start, false, false);
+		const auto* panel = display.Visible(start);
+		Check(panel && !panel->Waiting(live), "stable hint is visible");
+		lock.selected = 3;
+		display.Observe(lock, {}, start + 200ms, false, false);
+		panel = display.Visible(start + 200ms);
+		Check(panel && panel->Waiting({}) && panel->marker && panel->marker->plate == 1 &&
+			panel->marker->left && panel->remaining == 3, "selection changes retain only dimmed progress");
+
+		const vision::Reading ambiguous{vision::Status::Ambiguous, {}, 0, {}, {}};
+		display.Observe(ambiguous, {}, start + 400ms, false, true);
+		panel = display.Visible(start + 400ms);
+		Check(panel && !panel->broken && panel->Waiting({}), "uncertainty alone is not a pick break");
+		Check(!display.Visible(start + 800ms), "ambiguous frames cannot renew stale progress");
+
+		display.Observe(lock, live, start + 1s, false, false);
+		const LearningView settling{.plateCount = 5, .learned = 8, .settling = true};
+		display.Observe(lock, settling, start + 1200ms, false, false);
+		panel = display.Visible(start + 1200ms);
+		Check(panel && panel->Waiting(settling) && panel->learned == 8 && panel->marker,
+			"learner settling preserves the previous marker");
+		vision::Reading missing{vision::Status::NoMatch, {}, 0, {}, {}, vision::PickCounter{}};
+		display.Observe(missing, {}, start + 1400ms, true, true);
+		panel = display.Visible(start + 1400ms);
+		Check(panel && panel->broken && panel->Waiting(live) && !panel->marker,
+			"confirmed break shows recovery without an obsolete arrow");
+		const LearningView next{.hint = Hint{3, 3, 'D', 2}, .plateCount = 5, .learned = 9};
+		display.Observe(lock, next, start + 1600ms, false, false);
+		panel = display.Visible(start + 1600ms);
+		Check(panel && !panel->Waiting(next) && panel->marker && panel->marker->plate == 3 &&
+			!panel->marker->left && panel->remaining == 2, "fresh guidance replaces recovery");
+		missing.pickCounter.reset();
+		display.Observe(missing, {}, start + 1800ms, false, false);
+		Check(!display.Visible(start + 1800ms), "closing the lock clears the panel immediately");
+
+		display.Observe(lock, live, start + 2s, false, false);
+		lock.positions.push_back(1);
+		display.Observe(lock, {}, start + 2200ms, false, false);
+		Check(!display.Visible(start + 2200ms), "a different plate count drops the marker");
+		lock.positions = {1, 0, 0, 0, 0};
+		display.Observe(lock, live, start + 2400ms, false, false);
+		lock.positions = State(5, 0);
+		display.Observe(lock, {}, start + 2600ms, false, false);
+		Check(!display.Visible(start + 2600ms), "solved pins hide stale guidance");
+
+		lock.positions[0] = 1;
+		display.Observe(lock, live, start + 3s, false, false);
+		display.Observe(lock, next, start + 4s, true, true);
+		panel = display.Visible(start + 4s);
+		Check(panel && panel->broken && !panel->marker && panel->Waiting(next),
+			"a break confirmed after expiry suppresses even a fresh hint");
+		display.Observe(lock, next, start + 5s, false, true);
+		panel = display.Visible(start + 5s);
+		Check(panel && panel->broken && !panel->marker, "recovery survives a second display timeout");
 	}
 
 	void TestCaptureCadence()
@@ -961,6 +1027,7 @@ int main(int argc, char** argv)
 	if (argc != 1)
 		return 2;
 	TestNavigation();
+	TestOverlayState();
 	TestCaptureCadence();
 	TestMoveEffects();
 	TestPuzzleIntegers();

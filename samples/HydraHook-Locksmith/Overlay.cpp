@@ -37,30 +37,49 @@ namespace locksmith
 			ImGuiContext* previous;
 		};
 
-		void DrawHint(const LearningView& view, bool automatic)
+		void DrawHint(const OverlayProgress& progress, const std::optional<LearningView>& live, bool automatic)
 		{
 			auto* draw = ImGui::GetForegroundDrawList();
 			constexpr ImU32 accent = IM_COL32(255, 208, 118, 255);
 			char title[64]{};
 			char instruction[80]{};
-			if (view.hint)
+			const bool waiting = progress.Waiting(live);
+			if (progress.marker)
 			{
-				const auto& hint = *view.hint;
-				const auto center = vision::PinCenter(view.plateCount, hint.plate);
+				const auto color = waiting ? IM_COL32(255, 208, 118, 95) : accent;
+				const auto center = vision::PinCenter(progress.plateCount, progress.marker->plate);
 				const ImVec2 pin(static_cast<float>(center.x), static_cast<float>(center.y));
-				draw->AddCircle(pin, 13.0f, IM_COL32(0, 0, 0, 240), 0, 5.0f);
-				draw->AddCircle(pin, 13.0f, accent, 0, 2.5f);
-				const float direction = hint.key == 'A' ? -1.0f : 1.0f;
+				draw->AddCircle(pin, 13.0f, IM_COL32(0, 0, 0, waiting ? 80 : 240), 0, 5.0f);
+				draw->AddCircle(pin, 13.0f, color, 0, 2.5f);
+				const float direction = progress.marker->left ? -1.0f : 1.0f;
 				const ImVec2 tail(pin.x + direction * 17, pin.y + direction * 10);
 				const ImVec2 tip(pin.x + direction * 41, pin.y + direction * 23);
-				draw->AddLine(tail, tip, accent, 3.0f);
+				draw->AddLine(tail, tip, color, 3.0f);
 				draw->AddTriangleFilled(tip, {tip.x - direction * 15, tip.y + direction * 1},
-					{tip.x - direction * 7, tip.y - direction * 13}, accent);
+					{tip.x - direction * 7, tip.y - direction * 13}, color);
+			}
+			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
+			if (waiting)
+			{
+				if (progress.broken)
+					std::snprintf(title, sizeof(title), "Pick recovery");
+				else if (progress.remaining)
+					std::snprintf(title, sizeof(title), "Solving  |  %zu move%s left", progress.remaining,
+						progress.remaining == 1 ? "" : "s");
+				else
+					std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", progress.learned, progress.plateCount * 2);
+				std::snprintf(instruction, sizeof(instruction), "%s", progress.broken ? "Replacing broken pick" : "Waiting for plates");
+				if (!automatic)
+					controls = "Waiting for a stable reading";
+			}
+			else if (live->hint)
+			{
+				const auto& hint = *live->hint;
 				if (hint.remaining > 0)
 					std::snprintf(title, sizeof(title), "Plate %zu  |  %zu move%s left",
 						hint.plate + 1, hint.remaining, hint.remaining == 1 ? "" : "s");
 				else
-					std::snprintf(title, sizeof(title), "Learn plate %zu  |  %zu/%zu effects", hint.plate + 1, view.learned, view.plateCount * 2);
+					std::snprintf(title, sizeof(title), "Learn plate %zu  |  %zu/%zu effects", hint.plate + 1, live->learned, live->plateCount * 2);
 				if (hint.selected == hint.plate)
 					std::snprintf(instruction, sizeof(instruction), "Tap %c", hint.key);
 				else
@@ -72,28 +91,30 @@ namespace locksmith
 			}
 			else
 			{
-				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", view.learned, view.plateCount * 2);
-				const char* message = view.settling ? "Waiting for plates" : "No move found";
-				if (view.searchFailure == SolveStatus::BudgetExceeded)
+				std::snprintf(title, sizeof(title), "Learning  |  %zu/%zu effects", live->learned, live->plateCount * 2);
+				const char* message = "No move found";
+				if (live->searchFailure == SolveStatus::BudgetExceeded)
 					message = "Search limit reached";
-				else if (view.searchFailure == SolveStatus::Unsolvable)
+				else if (live->searchFailure == SolveStatus::Unsolvable)
 					message = "No route with learned effects";
 				std::snprintf(instruction, sizeof(instruction), "%s", message);
 			}
-			const char* controls = automatic ? "Auto on  |  Ctrl+Shift+F8 to stop" : "Ctrl+Shift + F8 auto / F7 resume";
-			if (view.confirmation != Confirmation::None)
+			if (!waiting)
 			{
-				std::snprintf(title, sizeof(title), "No icons lit | Training may be required");
-				controls = view.confirmation == Confirmation::Resume ?
-					"Ctrl+Shift+F7 again within 5s to resume" : "Ctrl+Shift+F8 again within 5s to proceed";
+				if (live->confirmation != Confirmation::None)
+				{
+					std::snprintf(title, sizeof(title), "No icons lit | Training may be required");
+					controls = live->confirmation == Confirmation::Resume ?
+						"Ctrl+Shift+F7 again within 5s to resume" : "Ctrl+Shift+F8 again within 5s to proceed";
+				}
+				else if (live->canRetryProbes)
+				{
+					std::snprintf(instruction, sizeof(instruction), "No new moves");
+					controls = "R to reset and retry  |  Picks at risk";
+				}
+				else if (live->allIconsDim && !automatic)
+					controls = "No icons lit | Ctrl+Shift + F8 auto / F7 resume";
 			}
-			else if (view.canRetryProbes)
-			{
-				std::snprintf(instruction, sizeof(instruction), "No new moves");
-				controls = "R to reset and retry  |  Picks at risk";
-			}
-			else if (view.allIconsDim && !automatic)
-				controls = "No icons lit | Ctrl+Shift + F8 auto / F7 resume";
 			auto* font = ImGui::GetFont();
 			constexpr float titleSize = 20.0f, instructionSize = 23.0f, controlsSize = 15.0f;
 			const float textWidth = (std::max)({
@@ -186,7 +207,7 @@ namespace locksmith
 		return true;
 	}
 
-	OverlayDrawResult Overlay::Draw(IDXGISwapChain3& chain, const LearningView& view, bool automatic)
+	OverlayDrawResult Overlay::Draw(IDXGISwapChain3& chain, const OverlayProgress& progress, const std::optional<LearningView>& live, bool automatic)
 	{
 		auto& r = *renderer_;
 		ComPtr<ID3D12Resource> buffer;
@@ -204,7 +225,7 @@ namespace locksmith
 		io.DeltaTime = 1.0f / 60.0f;
 		ImGui_ImplDX12_NewFrame();
 		ImGui::NewFrame();
-		DrawHint(view, automatic);
+		DrawHint(progress, live, automatic);
 		ImGui::Render();
 
 
