@@ -247,6 +247,12 @@ static Hook<CallConvention::stdcall_t, BOOL, HMODULE> g_freeLibraryHook;
 // PostQuitMessage waits for the worker and cannot participate in its callback
 // drain. Explicit unload must still wait for the quit handler to return.
 static SRWLOCK g_quitHandlerLock = SRWLOCK_INIT;
+static std::atomic<unsigned> g_quitEntries{0};
+struct QuitEntry
+{
+	QuitEntry() noexcept { ++g_quitEntries; }
+	~QuitEntry() { --g_quitEntries; }
+};
 static std::atomic<HMODULE> g_freeLibraryTarget{nullptr};
 static std::atomic<HMODULE> g_freeLibraryHost{nullptr};
 
@@ -521,12 +527,14 @@ void PerformShutdownCleanup(PHYDRAHOOK_ENGINE engine, ShutdownOrigin origin)
 	else if (origin == ShutdownOrigin::PostQuitMessageHook)
 	{
 		g_exitProcessHook.remove_nothrow();
-		// Keep FreeLibrary interception live even while waiting for a rehook.
+		// Stop new callbacks even if a probe is still initializing.
+		HookActivityTracker::shutdown();
+		SrwExclusiveLock quit(&g_quitHandlerLock);
 		g_postQuitMessageHook.remove_nothrow();
 	}
 	else if (origin == ShutdownOrigin::FreeLibraryHook)
 	{
-		g_postQuitMessageHook.remove_nothrow();
+		// Detach the quit hook under its entry gate at final unload.
 		g_exitProcessHook.remove_nothrow();
 	}
 	else if (origin == ShutdownOrigin::DllMainProcessDetach)
@@ -745,10 +753,11 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				{
 					// Look up the engine in the destruction path. Other FreeLibrary calls
 					// can safely inspect the published module identity without an engine pointer.
-					if (HydraHookEngineDestroyBeforeUnload(g_freeLibraryHost.load(std::memory_order_relaxed),
+					if (g_quitEntries.load() != 0 || HydraHookEngineDestroyBeforeUnload(g_freeLibraryHost.load(std::memory_order_relaxed),
 						[]() noexcept {
 							SrwTryExclusiveLock quit(&g_quitHandlerLock);
-							return quit && g_postQuitMessageHook.remove_nothrow() && g_freeLibraryHook.remove_nothrow();
+							return quit && g_postQuitMessageHook.remove_nothrow()
+								&& g_quitEntries.load() == 0 && g_freeLibraryHook.remove_nothrow();
 						}) != HYDRAHOOK_ERROR_NONE)
 					{
 						SetLastError(ERROR_BUSY);
@@ -769,14 +778,25 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		logger->error("Failed to hook FreeLibrary: {}", ex.what());
 	}
 
-	// Install last so an early thread quit already has an explicit unload path.
+	// ShutdownCleanupDone is latched. Polling the auto-reset event here would
+	// consume the signal needed by the common teardown path.
+	const auto stopping = [] { return engine->ShutdownCleanupDone.load(); };
+	// Never stop a running host on a thread quit without a recovery path.
 	try
 	{
-		if (!engine->EngineConfig.Shutdown.DisableThreadQuitMonitoring && !g_postQuitMessageHook.is_applied())
+		SrwExclusiveLock quitGate(&g_quitHandlerLock);
+		if (!stopping() && !config.Shutdown.DisableThreadQuitMonitoring
+			&& engine->IpcStateView && engine->RehookWait && engine->RehookEvent
+			&& g_freeLibraryHook.is_applied() && !g_postQuitMessageHook.is_applied())
 			g_postQuitMessageHook.apply((size_t)PostQuitMessage, [](int nExitCode)
 			{
-				SrwSharedLock quit(&g_quitHandlerLock);
-				g_postQuitMessageHook.call_orig(nExitCode);
+				QuitEntry entry;
+				{
+					SrwSharedLock quit(&g_quitHandlerLock);
+					g_postQuitMessageHook.call_orig(nExitCode);
+					if (!g_postQuitMessageHook.is_applied())
+						return;
+				}
 				PerformShutdownCleanup(engine, ShutdownOrigin::PostQuitMessageHook);
 			});
 	}
@@ -785,11 +805,18 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		logger->error("Failed to hook PostQuitMessage: {}", ex.what());
 	}
 
+	// A probe can block across cancellation. Check again at each installation.
+	const auto install = [&](auto& hook, auto target, auto callback)
+	{
+		if (!stopping())
+			hook.apply(target, callback);
+	};
+
 #pragma region D3D9
 
 #ifndef HYDRAHOOK_NO_D3D9
 
-	if (config.Direct3D.HookDirect3D9)
+	if (!stopping() && config.Direct3D.HookDirect3D9)
 	{
 		try
 		{
@@ -797,7 +824,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 			logger->info("Hooking IDirect3DDevice9Ex::Present");
 
-			present9Hook.apply(d3dEx->vtable()[Direct3D9Hooking::Present], [](
+			install(present9Hook, d3dEx->vtable()[Direct3D9Hooking::Present], [](
 			                   LPDIRECT3DDEVICE9 dev,
 			                   CONST RECT* a1,
 			                   CONST RECT* a2,
@@ -835,7 +862,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 			logger->info("Hooking IDirect3DDevice9Ex::Reset");
 
-			reset9Hook.apply(d3dEx->vtable()[Direct3D9Hooking::Reset], [](
+			install(reset9Hook, d3dEx->vtable()[Direct3D9Hooking::Reset], [](
 			                 LPDIRECT3DDEVICE9 dev,
 			                 D3DPRESENT_PARAMETERS* pp
 		                 ) -> HRESULT
@@ -865,7 +892,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 			logger->info("Hooking IDirect3DDevice9Ex::EndScene");
 
-			endScene9Hook.apply(d3dEx->vtable()[Direct3D9Hooking::EndScene], [](
+			install(endScene9Hook, d3dEx->vtable()[Direct3D9Hooking::EndScene], [](
 			                    LPDIRECT3DDEVICE9 dev
 		                    ) -> HRESULT
 			                    {
@@ -894,7 +921,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 			logger->info("Hooking IDirect3DDevice9Ex::PresentEx");
 
-			present9ExHook.apply(d3dEx->vtable()[Direct3D9Hooking::PresentEx], [](
+			install(present9ExHook, d3dEx->vtable()[Direct3D9Hooking::PresentEx], [](
 			                     LPDIRECT3DDEVICE9EX dev,
 			                     CONST RECT* a1,
 			                     CONST RECT* a2,
@@ -936,7 +963,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 			logger->info("Hooking IDirect3DDevice9Ex::ResetEx");
 
-			reset9ExHook.apply(d3dEx->vtable()[Direct3D9Hooking::ResetEx], [](
+			install(reset9ExHook, d3dEx->vtable()[Direct3D9Hooking::ResetEx], [](
 			                   LPDIRECT3DDEVICE9EX dev,
 			                   D3DPRESENT_PARAMETERS* pp,
 			                   D3DDISPLAYMODEEX* ppp
@@ -1011,7 +1038,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	size_t d3d12ExecuteCommandListsAddress = 0;
 	HMODULE ownedDxgiModule = nullptr;
 
-	if (config.Direct3D.HookDirect3D12)
+	if (!stopping() && config.Direct3D.HookDirect3D12)
 	{
 		// Install early-injection factory hooks BEFORE probing so concurrent game
 		// swap-chain creation on other threads is captured while the worker probes.
@@ -1047,7 +1074,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				try
 				{
 					if (!createSwapChain12Hook.is_applied())
-					createSwapChain12Hook.apply(createSwapChainAddr, [](
+					install(createSwapChain12Hook, createSwapChainAddr, [](
 					                            IUnknown* pFactoryThis,
 					                            IUnknown* pDevice,
 					                            DXGI_SWAP_CHAIN_DESC* pDesc,
@@ -1079,7 +1106,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 				try
 				{
 					if (!createSwapChainForHwnd12Hook.is_applied())
-					createSwapChainForHwnd12Hook.apply(createSwapChainForHwndAddr,
+					install(createSwapChainForHwnd12Hook, createSwapChainForHwndAddr,
 					                                   [](
 					                                   IUnknown* pFactoryThis,
 					                                   IUnknown* pDevice,
@@ -1129,31 +1156,34 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			ownedDxgiModule = nullptr;
 		}
 
-		try
+		if (!stopping())
 		{
-			ScopedSuppressD3D12QueueCapture suppressProbeCapture;
-			const std::unique_ptr<Direct3D12Hooking::Direct3D12> d3d12(new Direct3D12Hooking::Direct3D12);
-			captureDxgiVtable(d3d12->vtable());
-
-			if (void** pQueueVtbl = d3d12->commandQueueVtable())
+			try
 			{
-				constexpr int ExecuteCommandListsIndex = 10;
-				d3d12ExecuteCommandListsAddress = reinterpret_cast<size_t>(pQueueVtbl[ExecuteCommandListsIndex]);
+				ScopedSuppressD3D12QueueCapture suppressProbeCapture;
+				const std::unique_ptr<Direct3D12Hooking::Direct3D12> d3d12(new Direct3D12Hooking::Direct3D12);
+				captureDxgiVtable(d3d12->vtable());
+
+				if (void** pQueueVtbl = d3d12->commandQueueVtable())
+				{
+					constexpr int ExecuteCommandListsIndex = 10;
+					d3d12ExecuteCommandListsAddress = reinterpret_cast<size_t>(pQueueVtbl[ExecuteCommandListsIndex]);
+				}
 			}
-		}
-		catch (ModuleNotFoundException& ex)
-		{
-			logger->warn("Module not found: {}", ex.what());
-		}
-		catch (RuntimeException& ex)
-		{
-			logger->error("D3D12 runtime error: {}", ex.what());
+			catch (ModuleNotFoundException& ex)
+			{
+				logger->warn("Module not found: {}", ex.what());
+			}
+			catch (RuntimeException& ex)
+			{
+				logger->error("D3D12 runtime error: {}", ex.what());
+			}
 		}
 	}
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D11
-	if (config.Direct3D.HookDirect3D11 && dxgiPresentAddress == 0)
+	if (!stopping() && config.Direct3D.HookDirect3D11 && dxgiPresentAddress == 0)
 	{
 		try
 		{
@@ -1175,7 +1205,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D10
-	if (config.Direct3D.HookDirect3D10 && dxgiPresentAddress == 0)
+	if (!stopping() && config.Direct3D.HookDirect3D10 && dxgiPresentAddress == 0)
 	{
 		try
 		{
@@ -1197,12 +1227,12 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 #endif
 
 #ifndef HYDRAHOOK_NO_D3D12
-	if (config.Direct3D.HookDirect3D12 && d3d12ExecuteCommandListsAddress != 0
+	if (!stopping() && config.Direct3D.HookDirect3D12 && d3d12ExecuteCommandListsAddress != 0
 		&& !executeCommandLists12Hook.is_applied())
 	{
 		try
 		{
-			executeCommandLists12Hook.apply(d3d12ExecuteCommandListsAddress, [](
+			install(executeCommandLists12Hook, d3d12ExecuteCommandListsAddress, [](
 			                                ID3D12CommandQueue* pQueue,
 			                                UINT NumCommandLists,
 			                                ID3D12CommandList* const* ppCommandLists
@@ -1251,7 +1281,8 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 	// Factory capture is active before the optional read starts. Present
 	// uses recorded and built-in associations while that read is pending.
 #if defined(_M_X64) && !defined(_M_ARM64EC) && !defined(HYDRAHOOK_NO_D3D12)
-	StartDxgiCatalogRead(config.Direct3D.HookDirect3D12 != FALSE);
+	if (!stopping())
+		StartDxgiCatalogRead(config.Direct3D.HookDirect3D12 != FALSE);
 #endif
 
 	// D3D10, D3D11, and D3D12 share the same DXGI CDXGISwapChain implementation.
@@ -1264,7 +1295,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			logger->info("Hooking IDXGISwapChain::Present");
 
-			swapChainPresentHook.apply(dxgiPresentAddress, [](
+			install(swapChainPresentHook, dxgiPresentAddress, [](
 			                           IDXGISwapChain* chain,
 			                           UINT SyncInterval,
 			                           UINT Flags
@@ -1409,7 +1440,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			logger->info("Hooking IDXGISwapChain::ResizeTarget");
 
-			swapChainResizeTargetHook.apply(dxgiResizeTargetAddress, [](
+			install(swapChainResizeTargetHook, dxgiResizeTargetAddress, [](
 			                                IDXGISwapChain* chain,
 			                                const DXGI_MODE_DESC* pNewTargetParameters
 		                                ) -> HRESULT
@@ -1540,7 +1571,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			logger->info("Hooking IDXGISwapChain::ResizeBuffers");
 
-			swapChainResizeBuffersHook.apply(dxgiResizeBuffersAddress, [](
+			install(swapChainResizeBuffersHook, dxgiResizeBuffersAddress, [](
 			                                 IDXGISwapChain* chain,
 			                                 UINT BufferCount,
 			                                 UINT Width,
@@ -1681,7 +1712,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			logger->info("Hooking IDXGISwapChain1::Present1");
 
-			swapChainPresent1Hook.apply(dxgiPresent1Address, [](
+			install(swapChainPresent1Hook, dxgiPresent1Address, [](
 			                            IDXGISwapChain1* chain,
 			                            UINT SyncInterval,
 			                            UINT PresentFlags,
@@ -1826,7 +1857,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 		{
 			logger->info("Hooking IDXGISwapChain3::ResizeBuffers1");
 
-			swapChainResizeBuffers1Hook.apply(dxgiResizeBuffers1Address, [](
+			install(swapChainResizeBuffers1Hook, dxgiResizeBuffers1Address, [](
 			                                  IDXGISwapChain3* chain,
 			                                  UINT BufferCount,
 			                                  UINT Width,
@@ -1980,7 +2011,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 #ifndef HYDRAHOOK_NO_COREAUDIO
 
-	if (config.CoreAudio.HookCoreAudio)
+	if (!stopping() && config.CoreAudio.HookCoreAudio)
 	{
 		try
 		{
@@ -2000,19 +2031,19 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			// tracking fails. Install GetService last so partial tracking can
 			// never publish an exact render format.
 			logger->info("Hooking Core Audio render buffers");
-			arcGetBufferHook.apply(arc.getBuffer, [](IAudioRenderClient* client, UINT32 frames, BYTE** data)
+			install(arcGetBufferHook, arc.getBuffer, [](IAudioRenderClient* client, UINT32 frames, BYTE** data)
 			{
 				return DispatchArcBuffer<true>(arcGetBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreGetBuffer,
 					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostGetBuffer, client, frames, data);
 			});
-			arcReleaseBufferHook.apply(arc.releaseBuffer, [](IAudioRenderClient* client, UINT32 frames, DWORD flags)
+			install(arcReleaseBufferHook, arc.releaseBuffer, [](IAudioRenderClient* client, UINT32 frames, DWORD flags)
 			{
 				return DispatchArcBuffer<false>(arcReleaseBufferHook, &HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPreReleaseBuffer,
 					&HYDRAHOOK_ARC_EVENT_CALLBACKS::EvtHydraHookARCPostReleaseBuffer, client, frames, flags);
 			});
 			logger->info("Hooking Core Audio stream initialization");
 			const auto sharedTarget = arc.sharedInitializeTarget();
-			arcInitializeHook.apply(arc.initialize, [](IAudioClient* client, AUDCLNT_SHAREMODE mode, DWORD flags,
+			install(arcInitializeHook, arc.initialize, [](IAudioClient* client, AUDCLNT_SHAREMODE mode, DWORD flags,
 				REFERENCE_TIME duration, REFERENCE_TIME period, const WAVEFORMATEX* wave, LPCGUID session)
 			{
 				HookActivityTracker::Guard guard;
@@ -2023,7 +2054,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 			});
 			if (sharedTarget)
 			{
-				arcSharedHook.apply(sharedTarget, [](IAudioClient3* client, DWORD flags, UINT32 period,
+				install(arcSharedHook, sharedTarget, [](IAudioClient3* client, DWORD flags, UINT32 period,
 					const WAVEFORMATEX* wave, LPCGUID session)
 				{
 					HookActivityTracker::Guard guard;
@@ -2033,7 +2064,7 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 					return hr;
 				});
 			}
-			arcServiceHook.apply(arc.getService, [](IAudioClient* client, REFIID iid, void** service)
+			install(arcServiceHook, arc.getService, [](IAudioClient* client, REFIID iid, void** service)
 			{
 				HookActivityTracker::Guard guard;
 				const auto hr = arcServiceHook.call_orig(client, iid, service);
@@ -2065,8 +2096,11 @@ DWORD WINAPI HydraHookMainThread(LPVOID Params)
 
 #pragma endregion
 
-	logger->info("Library initialized successfully");
-	HydraHookIpcPublishRunning(engine);
+	if (!stopping())
+	{
+		logger->info("Library initialized successfully");
+		HydraHookIpcPublishRunning(engine);
+	}
 
 	//
 	// Wait until cancellation requested

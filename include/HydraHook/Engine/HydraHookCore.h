@@ -320,6 +320,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID) \
      * (Direct3D 9/10/11/12) and optionally Core Audio. Also hooks ExitProcess,
      * PostQuitMessage, and FreeLibrary for graceful shutdown. Set
      * Shutdown.DisableThreadQuitMonitoring to let a host thread quit independently.
+     * Monitoring requires IPC recovery and explicit unload support.
      * A monitored thread quit stops the worker and retains the original load
      * reference for IPC recovery. The host can still explicitly unload the DLL
      * while stopped or after recovery.

@@ -21,6 +21,18 @@ struct HydraHookTestState
 static HydraHookTestState g_state = {};
 static PHYDRAHOOK_ENGINE g_engine = nullptr;
 static volatile LONG* g_detachResult = nullptr;
+static void (*g_onQuit)() = nullptr;
+
+extern "C" __declspec(dllexport) void HydraHookTest_SetQuitObserver(void (*observer)())
+{
+    g_onQuit = observer;
+}
+
+static VOID EvtPreExit(PHYDRAHOOK_ENGINE)
+{
+    if (g_onQuit)
+        g_onQuit();
+}
 
 extern "C" __declspec(dllexport) void HydraHookTest_SetDetachResult(volatile LONG* result)
 {
@@ -117,6 +129,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
             config.Direct3D.HookDirect3D11 = TRUE;
             config.Direct3D.HookDirect3D12 = TRUE;
             config.EvtHydraHookGameHooked = EvtGameHooked;
+            config.EvtHydraHookGamePreExit = EvtPreExit;
             config.EvtHydraHookGamePreUnhook = EvtPreUnhook;
             config.EvtHydraHookGamePostUnhook = EvtPostUnhook;
 

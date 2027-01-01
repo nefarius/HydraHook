@@ -79,6 +79,14 @@ namespace
         return result;
     }
 
+    volatile LONG quitEjectResult = -1;
+
+    void AttemptConcurrentEject()
+    {
+        const auto host = GetModuleHandleW(L"HydraHookTestHost.dll");
+        InterlockedExchange(&quitEjectResult, static_cast<LONG>(TryUnloadHost(host)));
+    }
+
     DWORD WINAPI QuitSplashThread(LPVOID)
     {
         MSG msg{};
@@ -90,6 +98,12 @@ namespace
 
     bool StopOnThreadQuit(HMODULE host, bool requestRehook)
     {
+        using SetObserver = void (*)(void (*)());
+        const auto observe = reinterpret_cast<SetObserver>(GetProcAddress(host, "HydraHookTest_SetQuitObserver"));
+        if (!observe)
+            return false;
+        InterlockedExchange(&quitEjectResult, -1);
+        observe(AttemptConcurrentEject);
         const HANDLE splash = CreateThread(nullptr, 0, QuitSplashThread, nullptr, 0, nullptr);
         if (!splash)
             return false;
@@ -100,6 +114,13 @@ namespace
         if (!forwarded || GetModuleHandleW(L"HydraHookTestHost.dll") != host)
             return false;
 
+        observe(nullptr);
+        if (quitEjectResult != ERROR_BUSY)
+        {
+            Check(false, "eject during quit is busy and leaves recovery enabled");
+            return false;
+        }
+
         wchar_t stateName[96]{}, eventName[96]{};
         HydraHookIpcFormatNames(GetCurrentProcessId(), reinterpret_cast<std::uintptr_t>(host),
                                 stateName, 96, eventName, 96);
@@ -108,11 +129,31 @@ namespace
             return false;
         const auto* status = static_cast<const HydraHookIpcStatus*>(
             MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(HydraHookIpcStatus)));
-        const bool stopped = status && status->State == HydraHookIpcStateStopped
-            && status->ShutdownOrigin == HydraHookIpcShutdownOriginPostQuitMessage
-            && (status->Flags & HydraHookIpcFlagRehookSupported) != 0;
+        bool stopped = false;
         if (status)
+        {
+            const auto deadline = GetTickCount64() + 5000;
+            const volatile auto* shared = status;
+            do
+            {
+                const auto before = shared->State;
+                MemoryBarrier();
+                HydraHookIpcStatus snapshot{};
+                std::memcpy(&snapshot, status, sizeof(snapshot));
+                MemoryBarrier();
+                const auto after = shared->State;
+                if (before == HydraHookIpcStateStopped && before == snapshot.State && before == after
+                    && snapshot.Magic == HydraHookIpcMagic && snapshot.Version == HydraHookIpcVersion
+                    && snapshot.Size == sizeof(snapshot))
+                {
+                    stopped = snapshot.ShutdownOrigin == HydraHookIpcShutdownOriginPostQuitMessage
+                        && (snapshot.Flags & HydraHookIpcFlagRehookSupported) != 0;
+                    break;
+                }
+                Sleep(10);
+            } while (GetTickCount64() < deadline);
             UnmapViewOfFile(status);
+        }
         CloseHandle(mapping);
         if (!stopped || !requestRehook)
             return stopped;
